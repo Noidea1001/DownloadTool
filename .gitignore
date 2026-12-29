@@ -1,0 +1,14 @@
+# Python
+backend/.venv/
+backend/bin/
+**/__pycache__/
+*.py[cod]
+
+# Node / Electron
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/release/
+
+# Local Project Workspace
+workspace/
