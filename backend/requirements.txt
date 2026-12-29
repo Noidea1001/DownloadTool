@@ -1,0 +1,14 @@
+# Core API & WebSocket Server
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+pydantic>=2.9.0
+python-multipart>=0.0.12
+aiofiles>=24.1.0
+
+# Universal Media Downloader & Local FFmpeg Fallback
+yt-dlp>=2025.1.15
+static-ffmpeg>=2.7
+
+# Phase 3 Local AI Engines (Speech-to-Text & Vocal/Music Stem Separation)
+faster-whisper>=1.1.0
+demucs>=4.0.1
