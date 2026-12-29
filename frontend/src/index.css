@@ -1,0 +1,118 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --oc-bg: #0e1015;
+  --oc-surface: #16181d;
+  --oc-elevated: #1d1f24;
+  --oc-input: #090b10;
+  --oc-text: #f1f5f9;
+  --oc-muted: #94a3b8;
+  --oc-subtle: #64748b;
+  --oc-border: rgba(255, 255, 255, 0.08);
+  --oc-border-strong: rgba(255, 255, 255, 0.15);
+  --oc-hover: rgba(255, 255, 255, 0.05);
+  --oc-active: rgba(255, 255, 255, 0.09);
+
+  --oc-navbar: #13161e;
+  --oc-navbar-text: #f1f5f9;
+  --oc-navbar-muted: #94a3b8;
+  --oc-navbar-border: rgba(255, 255, 255, 0.08);
+  --oc-navbar-hover: rgba(255, 255, 255, 0.05);
+
+  --oc-sidebar: #11131a;
+  --oc-sidebar-text: #f1f5f9;
+  --oc-sidebar-muted: #94a3b8;
+  --oc-sidebar-subtle: #64748b;
+  --oc-sidebar-border: rgba(255, 255, 255, 0.08);
+  --oc-sidebar-hover: rgba(255, 255, 255, 0.05);
+  --oc-sidebar-active: rgba(255, 255, 255, 0.09);
+}
+
+@layer base {
+  body {
+    background-color: var(--oc-bg);
+    color: var(--oc-text);
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--oc-border-strong) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: var(--oc-border-strong);
+    border-radius: 3px;
+  }
+}
+
+@layer components {
+  .oc-panel {
+    background-color: var(--oc-surface);
+    border: 1px solid var(--oc-border);
+  }
+
+  .oc-card {
+    background-color: var(--oc-elevated);
+    border: 1px solid var(--oc-border);
+  }
+
+  .oc-input {
+    background-color: var(--oc-input);
+    border: 1px solid var(--oc-border);
+    color: var(--oc-text);
+    transition: border-color 140ms ease, box-shadow 140ms ease;
+  }
+
+  .oc-input::placeholder {
+    color: var(--oc-subtle);
+  }
+
+  .oc-input:focus {
+    outline: none;
+    border-color: #38bdf8;
+    box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25);
+  }
+
+  .oc-btn-secondary {
+    background-color: var(--oc-elevated);
+    border: 1px solid var(--oc-border);
+    color: var(--oc-text);
+    transition: background-color 140ms ease, border-color 140ms ease;
+  }
+
+  .oc-btn-secondary:hover:not(:disabled) {
+    background-color: var(--oc-active);
+    border-color: var(--oc-border-strong);
+  }
+
+  .oc-btn-primary {
+    background-color: #0284c7;
+    border: 1px solid #0ea5e9;
+    color: #ffffff;
+    transition: background-color 140ms ease;
+  }
+
+  .oc-btn-primary:hover:not(:disabled) {
+    background-color: #0369a1;
+  }
+
+  .app-drag-region {
+    -webkit-app-region: drag;
+  }
+
+  .app-no-drag {
+    -webkit-app-region: no-drag;
+  }
+}
