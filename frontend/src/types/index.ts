@@ -1,12 +1,13 @@
-export type WorkspaceTab = 'downloader' | 'editor' | 'settings';
+export type WorkspaceTab = 'downloader' | 'editor' | 'dj' | 'capture' | 'toolbox' | 'settings';
 
 export interface UIThemeSettings {
   bgColor: string;
   navbarColor: string;
   sidebarColor: string;
+  accentColor: string;
 }
 
-export type DownloadMode = 'mp4' | 'mp3' | 'wav';
+export type DownloadMode = 'mp4' | 'mp3' | 'wav' | 'flac' | 'm4a';
 
 export type TaskStatus =
   | 'queued'
@@ -34,6 +35,30 @@ export interface SystemStatus {
   exports_dir: string;
 }
 
+export interface SearchMediaItem {
+  id: string;
+  url: string;
+  title: string;
+  uploader: string | null;
+  duration: number | null;
+  thumbnail: string | null;
+  view_count: number | null;
+}
+
+export interface SearchMediaResponse {
+  query: string;
+  results: SearchMediaItem[];
+}
+
+export interface PlaylistItem {
+  id: string;
+  url: string;
+  title: string;
+  uploader: string | null;
+  duration: number | null;
+  thumbnail: string | null;
+}
+
 export interface FormatOption {
   format_id: string;
   resolution: number;
@@ -55,6 +80,9 @@ export interface MediaMetadata {
   thumbnail: string | null;
   view_count: number | null;
   is_live: boolean;
+  is_playlist?: boolean;
+  playlist_count?: number;
+  playlist_items?: PlaylistItem[];
   formats: FormatOption[];
 }
 
@@ -115,8 +143,8 @@ export interface WaveformPeaksResponse {
   peaks: number[];
 }
 
-// Timeline, Titles, Transforms, Audio DSP, Subtitles & Multi-Format Export Types
-export type TrackKind = 'video' | 'audio' | 'voiceover';
+// Timeline, V2 PiP Overlay, Chroma Key, Markers, Subtitles & Multi-Format Export Types
+export type TrackKind = 'video' | 'overlay' | 'audio' | 'voiceover';
 export type AspectRatio = '16:9' | '9:16' | '1:1';
 export type FramingMode = 'fit' | 'fill' | 'blur_bg';
 export type ExportFormat = 'mp4_h264' | 'mp4_hevc' | 'gif' | 'mp3' | 'wav';
@@ -134,6 +162,28 @@ export type ExportStatus = 'queued' | 'rendering' | 'completed' | 'error' | 'can
 export type SubtitlePosition = 'bottom' | 'middle' | 'top';
 export type SubtitlePresetId = 'capcut_pop' | 'clean_cinema' | 'amber_bold' | 'minimal_mono';
 export type WhisperModelSize = 'tiny' | 'base' | 'small';
+export type TransitionType =
+  | 'none'
+  | 'dissolve'
+  | 'slide_left'
+  | 'slide_right'
+  | 'slide_up'
+  | 'flash_white'
+  | 'dip_black';
+export type MotionPresetId = 'none' | 'zoom_in' | 'zoom_out' | 'pan_left' | 'pan_right';
+export type SfxPresetId =
+  | 'cinematic_boom'
+  | 'whoosh_transition'
+  | 'cyber_riser'
+  | 'censor_beep'
+  | 'lofi_vinyl'
+  | 'glass_chime';
+export type DJRemixStyle =
+  | 'slowed_reverb'
+  | 'nightcore'
+  | 'bass_boost'
+  | 'vocal_echo'
+  | 'custom';
 
 export interface TimelineClip {
   id: string;
@@ -156,6 +206,33 @@ export interface TimelineClip {
   flip_h?: boolean;
   rotation?: 0 | 90 | 180 | 270;
   denoise?: boolean;
+  // v2.0 Opacity, Sharpen, Chroma Key & V2 PiP Overlay Controls
+  opacity?: number;
+  sharpen?: number;
+  chroma_key_enabled?: boolean;
+  chroma_key_color?: string;
+  chroma_key_similarity?: number;
+  chroma_key_blend?: number;
+  pip_x_pct?: number;
+  pip_y_pct?: number;
+  pip_scale?: number;
+  // v2.5 Video Entrance Transitions
+  transition_in?: TransitionType;
+  transition_duration?: number;
+  // v3.0 Ken Burns Camera Motion & Draggable Privacy Blur Region
+  motion_preset?: MotionPresetId;
+  blur_region_enabled?: boolean;
+  blur_x_pct?: number;
+  blur_y_pct?: number;
+  blur_w_pct?: number;
+  blur_h_pct?: number;
+}
+
+export interface TimelineMarker {
+  id: string;
+  time_sec: number;
+  label: string;
+  color: string;
 }
 
 export interface TitleOverlay {
@@ -213,9 +290,13 @@ export interface ProjectState {
   clips: TimelineClip[];
   titles: TitleOverlay[];
   subtitles: SubtitleCue[];
+  markers: TimelineMarker[];
   subtitle_style: SubtitleStyle;
   burn_subtitles: boolean;
   normalize_loudness: boolean;
+  auto_duck_music?: boolean;
+  in_point_sec?: number | null;
+  out_point_sec?: number | null;
   updated_at: number;
 }
 
@@ -241,6 +322,9 @@ export interface ExportRequestPayload {
   subtitle_style: SubtitleStyle;
   burn_subtitles: boolean;
   normalize_loudness: boolean;
+  auto_duck_music?: boolean;
+  range_start_sec?: number | null;
+  range_end_sec?: number | null;
 }
 
 export interface ExportTask {
@@ -304,10 +388,182 @@ export interface SilenceDetectResponse {
   spans: SpeechSpan[];
 }
 
+export interface SceneSpan {
+  source_start: number;
+  source_end: number;
+}
+
+export interface SceneDetectResponse {
+  asset_id: string;
+  scene_count: number;
+  cut_times: number[];
+  spans: SceneSpan[];
+}
+
 export interface SubtitleFileExportResponse {
   output_path: string;
   format: string;
   cue_count: number;
+}
+
+// ---------------------------------------------------------------------------
+// 8-in-1 Local Media Toolkit Types
+// ---------------------------------------------------------------------------
+
+export type ToolkitToolId =
+  | 'convert'
+  | 'compress'
+  | 'extract_audio'
+  | 'gif_maker'
+  | 'quick_trim'
+  | 'speed_reverse'
+  | 'contact_sheet'
+  | 'clean_media'
+  | 'merge_clips'
+  | 'watermark';
+
+export type ConvertTargetFormat =
+  | 'mp4_h264'
+  | 'mp4_hevc'
+  | 'mkv'
+  | 'mov'
+  | 'webm_vp9'
+  | 'mp3'
+  | 'wav'
+  | 'flac'
+  | 'm4a';
+
+export interface ToolkitJobPayload {
+  tool: ToolkitToolId;
+  asset_id?: string | null;
+  file_path?: string | null;
+  output_dir?: string | null;
+  import_to_bin?: boolean;
+  target_format?: ConvertTargetFormat;
+  scale_height?: number | null;
+  compress_mode?: 'target_mb' | 'crf_quality';
+  target_size_mb?: number;
+  quality_tier?: 'high' | 'balanced' | 'compact';
+  audio_format?: 'mp3' | 'wav' | 'flac' | 'm4a';
+  normalize_loudness?: boolean;
+  denoise_audio?: boolean;
+  loop_format?: 'gif' | 'webp';
+  gif_fps?: number;
+  gif_width?: number;
+  trim_start_sec?: number;
+  trim_end_sec?: number | null;
+  accurate_reencode?: boolean;
+  motion_mode?: 'speed' | 'reverse' | 'boomerang';
+  speed_factor?: number;
+  grid_cols?: number;
+  grid_rows?: number;
+  strip_metadata?: boolean;
+  strip_audio?: boolean;
+  merge_asset_ids?: string[];
+  watermark_text?: string;
+  watermark_position?: 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right' | 'center';
+  watermark_opacity?: number;
+}
+
+export interface ToolkitTask {
+  task_id: string;
+  tool: ToolkitToolId;
+  tool_label: string;
+  source_name: string;
+  status: 'queued' | 'processing' | 'completed' | 'error' | 'cancelled';
+  progress: number;
+  stage_text: string;
+  original_size_bytes: number;
+  output_size_bytes: number | null;
+  output_path: string | null;
+  imported_asset_id: string | null;
+  error: string | null;
+  created_at: number;
+}
+
+// ---------------------------------------------------------------------------
+// DJ Studio ("DJ Place") Types
+// ---------------------------------------------------------------------------
+
+export interface DJDeckSpec {
+  asset_id: string;
+  trim_start_sec?: number;
+  trim_end_sec?: number | null;
+  tempo: number;
+  volume: number;
+  eq_low_db: number;
+  eq_mid_db: number;
+  eq_high_db: number;
+}
+
+export interface DJAutoMixPayload {
+  mix_name: string;
+  mix_mode: 'crossfade' | 'mashup';
+  crossfade_sec: number;
+  output_format: 'mp3' | 'wav';
+  normalize_loudness: boolean;
+  import_to_bin: boolean;
+  deck_a: DJDeckSpec;
+  deck_b: DJDeckSpec;
+}
+
+export interface DJAutoMixResponse {
+  output_path: string;
+  duration_sec: number;
+  mix_mode: string;
+  asset: MediaAsset | null;
+}
+
+export type DJVisualizerStyle = 'spectrum_bars' | 'center_wave' | 'vectorscope';
+
+export interface DJVisualizerPayload {
+  asset_id: string;
+  title_text?: string;
+  style: DJVisualizerStyle;
+  aspect_ratio: AspectRatio;
+  resolution: '720p' | '1080p';
+  accent_color: string;
+  bg_image_asset_id?: string | null;
+  import_to_bin?: boolean;
+}
+
+export interface DJVisualizerResponse {
+  output_path: string;
+  duration_sec: number;
+  style: DJVisualizerStyle;
+  asset: MediaAsset | null;
+}
+
+export interface DJRemixPayload {
+  asset_id: string;
+  style: DJRemixStyle;
+  pitch_semitones?: number;
+  speed?: number;
+  reverb_amount?: number;
+  bass_boost_db?: number;
+  output_format?: 'mp3' | 'wav';
+  import_to_bin?: boolean;
+}
+
+export interface DJRemixResponse {
+  output_path: string;
+  duration_sec: number;
+  style: string;
+  asset: MediaAsset | null;
+}
+
+export interface BeatDetectResponse {
+  asset_id: string;
+  estimated_bpm: number;
+  beat_count: number;
+  beat_times: number[];
+}
+
+export interface DesktopCaptureSource {
+  id: string;
+  name: string;
+  kind: 'screen' | 'window';
+  thumbnailDataUrl: string | null;
 }
 
 export interface OmniCutDesktopBridge {
@@ -321,6 +577,8 @@ export interface OmniCutDesktopBridge {
     symbolColor: string;
     bgColor?: string;
   }) => Promise<boolean>;
+  listCaptureSources?: () => Promise<DesktopCaptureSource[]>;
+  setPreferredCaptureSource?: (sourceId: string | null) => Promise<boolean>;
   getPathForFile: (file: File) => string;
 }
 
