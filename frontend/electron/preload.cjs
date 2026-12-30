@@ -7,6 +7,9 @@ contextBridge.exposeInMainWorld('omnicutDesktop', {
   selectMediaFiles: () => ipcRenderer.invoke('omnicut:selectMediaFiles'),
   revealInExplorer: (targetPath) => ipcRenderer.invoke('omnicut:revealInExplorer', targetPath),
   setTitleBarOverlay: (options) => ipcRenderer.invoke('omnicut:setTitleBarOverlay', options),
+  listCaptureSources: () => ipcRenderer.invoke('omnicut:listCaptureSources'),
+  setPreferredCaptureSource: (sourceId) =>
+    ipcRenderer.invoke('omnicut:setPreferredCaptureSource', sourceId),
   getPathForFile: (file) => {
     try {
       return webUtils.getPathForFile(file);
