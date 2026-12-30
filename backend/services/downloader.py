@@ -1,4 +1,4 @@
-"""Universal Media Downloader powered by yt-dlp + FFmpeg + real-time WebSocket hooks."""
+"""Universal Media Downloader powered by yt-dlp + FFmpeg + Local Search & Playlists."""
 
 from __future__ import annotations
 
@@ -21,6 +21,9 @@ from models.schemas import (
     DownloadTaskState,
     FormatOption,
     MediaMetadataResponse,
+    PlaylistItem,
+    SearchMediaItem,
+    SearchMediaResponse,
     StartDownloadRequest,
 )
 from services.media_bin import media_bin_service
@@ -68,6 +71,18 @@ def _resolution_tier_label(height: int) -> str:
     return f"{height}p"
 
 
+def _pick_thumbnail(entry: Dict[str, Any]) -> Optional[str]:
+    thumb = entry.get("thumbnail")
+    if thumb:
+        return str(thumb)
+    thumbs = entry.get("thumbnails")
+    if isinstance(thumbs, list):
+        urls = [t.get("url") for t in thumbs if isinstance(t, dict) and t.get("url")]
+        if urls:
+            return str(urls[-1])
+    return None
+
+
 class DownloaderService:
     def __init__(self) -> None:
         ensure_workspace_dirs()
@@ -110,8 +125,109 @@ class DownloaderService:
                 )
             return task
 
+    def search_media(self, query: str, max_results: int = 8) -> SearchMediaResponse:
+        cleaned = query.strip()
+        if not cleaned:
+            return SearchMediaResponse(query="", results=[])
+
+        limit = max(1, min(20, int(max_results)))
+        ydl_opts: Dict[str, Any] = {
+            "quiet": True,
+            "no_warnings": True,
+            "skip_download": True,
+            "extract_flat": "in_playlist",
+            "socket_timeout": 15,
+        }
+
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(f"ytsearch{limit}:{cleaned}", download=False)
+            entries = (info or {}).get("entries") or []
+            results: List[SearchMediaItem] = []
+            for e in entries:
+                if not isinstance(e, dict):
+                    continue
+                vid_id = str(e.get("id") or "")
+                raw_url = e.get("url") or e.get("webpage_url") or ""
+                if vid_id and not str(raw_url).startswith("http"):
+                    resolved_url = f"https://www.youtube.com/watch?v={vid_id}"
+                else:
+                    resolved_url = str(raw_url)
+                if not resolved_url:
+                    continue
+
+                results.append(
+                    SearchMediaItem(
+                        id=vid_id or uuid.uuid4().hex[:8],
+                        url=resolved_url,
+                        title=str(e.get("title") or "Untitled Video"),
+                        uploader=e.get("uploader") or e.get("channel") or e.get("creator"),
+                        duration=float(e["duration"]) if e.get("duration") is not None else None,
+                        thumbnail=_pick_thumbnail(e),
+                        view_count=int(e["view_count"]) if e.get("view_count") is not None else None,
+                    )
+                )
+            return SearchMediaResponse(query=cleaned, results=results)
+
     def extract_metadata(self, url: str) -> MediaMetadataResponse:
         cleaned_url = url.strip()
+
+        # Fast flat probe first to detect multi-video playlists without hanging on 100 items
+        flat_opts: Dict[str, Any] = {
+            "quiet": True,
+            "no_warnings": True,
+            "skip_download": True,
+            "extract_flat": "in_playlist",
+            "playlistend": 50,
+            "socket_timeout": 18,
+        }
+        with yt_dlp.YoutubeDL(flat_opts) as ydl_flat:
+            flat_info = ydl_flat.extract_info(cleaned_url, download=False)
+            if not flat_info:
+                raise ValueError("Unable to extract metadata from the provided URL.")
+
+            if flat_info.get("_type") == "playlist" and flat_info.get("entries"):
+                raw_entries = [e for e in flat_info["entries"] if isinstance(e, dict)]
+                if len(raw_entries) > 1 and "watch?v=" not in cleaned_url:
+                    p_items: List[PlaylistItem] = []
+                    for idx, entry in enumerate(raw_entries[:50]):
+                        eid = str(entry.get("id") or f"item_{idx}")
+                        eurl = entry.get("url") or entry.get("webpage_url") or ""
+                        if eid and not str(eurl).startswith("http"):
+                            eurl = f"https://www.youtube.com/watch?v={eid}"
+                        if not eurl:
+                            continue
+                        p_items.append(
+                            PlaylistItem(
+                                id=eid,
+                                url=str(eurl),
+                                title=str(entry.get("title") or f"Item {idx + 1}"),
+                                uploader=entry.get("uploader") or entry.get("channel"),
+                                duration=(
+                                    float(entry["duration"])
+                                    if entry.get("duration") is not None
+                                    else None
+                                ),
+                                thumbnail=_pick_thumbnail(entry),
+                            )
+                        )
+                    if p_items:
+                        return MediaMetadataResponse(
+                            id=str(flat_info.get("id") or uuid.uuid4().hex[:8]),
+                            url=cleaned_url,
+                            webpage_url=str(flat_info.get("webpage_url") or cleaned_url),
+                            title=str(flat_info.get("title") or f"Playlist ({len(p_items)} items)"),
+                            uploader=flat_info.get("uploader") or flat_info.get("channel"),
+                            extractor=str(
+                                flat_info.get("extractor_key") or flat_info.get("extractor") or "Playlist"
+                            ),
+                            thumbnail=_pick_thumbnail(flat_info) or p_items[0].thumbnail,
+                            is_playlist=True,
+                            playlist_count=len(p_items),
+                            playlist_items=p_items,
+                            formats=[],
+                        )
+
+        # Single-item full stream & resolution inspection
         ydl_opts: Dict[str, Any] = {
             "quiet": True,
             "no_warnings": True,
@@ -134,7 +250,6 @@ class DownloaderService:
 
             raw_formats = info.get("formats") or []
 
-            # Estimate best audio size so video-only stream sizes stay realistic
             best_audio_size = 0
             for f in raw_formats:
                 if f.get("acodec") != "none" and f.get("vcodec") == "none":
@@ -152,7 +267,6 @@ class DownloaderService:
                 if height_int < 144:
                     continue
 
-                ext = f.get("ext") or "mp4"
                 fps = f.get("fps")
                 raw_size = f.get("filesize") or f.get("filesize_approx")
                 approx_size: Optional[int] = None
@@ -173,7 +287,6 @@ class DownloaderService:
                 if not existing:
                     by_height[height_int] = candidate
                 else:
-                    # Prefer higher FPS, mp4 container/H.264, or larger bitrate stream
                     existing_score = (
                         existing.fps or 0.0,
                         1 if (existing.vcodec or "").startswith("avc") else 0,
@@ -188,13 +301,7 @@ class DownloaderService:
                         by_height[height_int] = candidate
 
             sorted_formats = sorted(by_height.values(), key=lambda opt: opt.resolution, reverse=True)
-
             extractor_raw = info.get("extractor_key") or info.get("extractor") or "Web"
-            thumbnail = info.get("thumbnail")
-            if not thumbnail and info.get("thumbnails"):
-                thumbs = [t.get("url") for t in info["thumbnails"] if t.get("url")]
-                if thumbs:
-                    thumbnail = thumbs[-1]
 
             return MediaMetadataResponse(
                 id=str(info.get("id") or uuid.uuid4().hex[:8]),
@@ -204,9 +311,12 @@ class DownloaderService:
                 uploader=info.get("uploader") or info.get("channel") or info.get("creator"),
                 extractor=str(extractor_raw),
                 duration=float(info["duration"]) if info.get("duration") is not None else None,
-                thumbnail=thumbnail,
+                thumbnail=_pick_thumbnail(info),
                 view_count=int(info["view_count"]) if info.get("view_count") is not None else None,
                 is_live=bool(info.get("is_live", False)),
+                is_playlist=False,
+                playlist_count=0,
+                playlist_items=[],
                 formats=sorted_formats,
             )
 
@@ -216,11 +326,15 @@ class DownloaderService:
 
         task_id = uuid.uuid4().hex[:12]
         if req.mode == "mp4":
-            res_label = f"MP4 • {req.resolution}p" if req.resolution else "MP4 • Best Quality"
+            res_label = f"MP4 · {req.resolution}p" if req.resolution else "MP4 · Best Quality"
         elif req.mode == "mp3":
-            res_label = "MP3 • 320 kbps Audio"
+            res_label = "MP3 · 320 kbps"
+        elif req.mode == "flac":
+            res_label = "FLAC · Lossless"
+        elif req.mode == "m4a":
+            res_label = "M4A · AAC 256k"
         else:
-            res_label = "WAV • Lossless PCM"
+            res_label = "WAV · 48kHz PCM"
 
         if req.clip_start_sec is not None or req.clip_end_sec is not None:
             s_lbl = f"{req.clip_start_sec or 0:.0f}s"
@@ -333,10 +447,8 @@ class DownloaderService:
 
         if req.mode == "mp4":
             variant_tag = f"-{req.resolution}p" if req.resolution else ""
-        elif req.mode == "mp3":
-            variant_tag = "-mp3"
         else:
-            variant_tag = "-wav"
+            variant_tag = f"-{req.mode}"
 
         if req.clip_start_sec is not None or req.clip_end_sec is not None:
             variant_tag += f"-cut{int(req.clip_start_sec or 0)}_{int(req.clip_end_sec or 0)}"
@@ -401,6 +513,23 @@ class DownloaderService:
                     "preferredquality": "320",
                 }
             ]
+        elif req.mode == "flac":
+            ydl_opts["format"] = "bestaudio/best"
+            ydl_opts["postprocessors"] = [
+                {
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": "flac",
+                }
+            ]
+        elif req.mode == "m4a":
+            ydl_opts["format"] = "bestaudio[ext=m4a]/bestaudio/best"
+            ydl_opts["postprocessors"] = [
+                {
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": "m4a",
+                    "preferredquality": "256",
+                }
+            ]
         elif req.mode == "wav":
             ydl_opts["format"] = "bestaudio/best"
             ydl_opts["postprocessors"] = [
@@ -416,9 +545,11 @@ class DownloaderService:
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                     info = ydl.extract_info(task.url, download=True)
             except Exception as first_exc:
-                # Fallback if remote CDN/HTTP server rejects FFmpeg HTTP byte-range seeking
                 if has_range and "download_ranges" in ydl_opts and task_id not in self._cancelled_ids:
-                    logger.info("Remote server rejected HTTP range seek (%s); falling back to local FFmpeg trim", first_exc)
+                    logger.info(
+                        "Remote server rejected HTTP range seek (%s); falling back to local FFmpeg trim",
+                        first_exc,
+                    )
                     ydl_fallback_opts = dict(ydl_opts)
                     ydl_fallback_opts.pop("download_ranges", None)
                     ydl_fallback_opts.pop("force_keyframes_at_cuts", None)
@@ -451,7 +582,9 @@ class DownloaderService:
                 )
 
                 if not final_path or not final_path.is_file():
-                    raise FileNotFoundError("Download completed, but output file could not be located on disk.")
+                    raise FileNotFoundError(
+                        "Download completed, but output file could not be located on disk."
+                    )
 
                 if needs_local_trim and ffmpeg_path:
                     trimmed_tmp = task_temp_dir / f"trimmed_{final_path.name}"
@@ -468,9 +601,15 @@ class DownloaderService:
                         trim_cmd.extend(["-to", f"{end_s:.3f}"])
                     trim_cmd.extend(["-i", str(final_path)])
                     if req.mode == "mp4":
-                        trim_cmd.extend(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac"])
+                        trim_cmd.extend(
+                            ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac"]
+                        )
                     elif req.mode == "mp3":
                         trim_cmd.extend(["-c:a", "libmp3lame", "-b:a", "320k"])
+                    elif req.mode == "flac":
+                        trim_cmd.extend(["-c:a", "flac"])
+                    elif req.mode == "m4a":
+                        trim_cmd.extend(["-c:a", "aac", "-b:a", "256k"])
                     else:
                         trim_cmd.extend(["-c:a", "pcm_s16le"])
                     trim_cmd.append(str(trimmed_tmp))
@@ -528,7 +667,6 @@ class DownloaderService:
             else:
                 logger.exception("Download task %s failed", task_id)
                 task.status = "error"
-                # Strip ANSI escape codes from yt-dlp error messages
                 clean_msg = str(exc).replace("\x1b[0;31mERROR:\x1b[0m", "").strip()
                 task.error = clean_msg[:400]
                 task.speed_text = "Failed"
