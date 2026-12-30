@@ -1,4 +1,12 @@
-const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const {
+  app,
+  BrowserWindow,
+  ipcMain,
+  dialog,
+  shell,
+  session,
+  desktopCapturer,
+} = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -9,6 +17,7 @@ const BACKEND_HEALTH_URL = `http://127.0.0.1:${BACKEND_PORT}/api/health`;
 
 let mainWindow = null;
 let backendProcess = null;
+let preferredCaptureSourceId = null;
 
 function checkBackendAlive() {
   return new Promise((resolve) => {
@@ -229,7 +238,53 @@ ipcMain.handle('omnicut:revealInExplorer', async (_event, targetPath) => {
   return false;
 });
 
+ipcMain.handle('omnicut:listCaptureSources', async () => {
+  try {
+    const sources = await desktopCapturer.getSources({
+      types: ['screen', 'window'],
+      thumbnailSize: { width: 320, height: 180 },
+    });
+    return sources.map((s) => ({
+      id: s.id,
+      name: s.name,
+      kind: s.id.startsWith('screen:') ? 'screen' : 'window',
+      thumbnailDataUrl: s.thumbnail ? s.thumbnail.toDataURL() : null,
+    }));
+  } catch (err) {
+    console.error('[OmniCut] Failed to enumerate capture sources:', err);
+    return [];
+  }
+});
+
+ipcMain.handle('omnicut:setPreferredCaptureSource', (_event, sourceId) => {
+  preferredCaptureSourceId = sourceId || null;
+  return true;
+});
+
 app.whenReady().then(async () => {
+  if (session?.defaultSession?.setDisplayMediaRequestHandler) {
+    session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
+      try {
+        const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] });
+        if (!sources || sources.length === 0) {
+          callback({});
+          return;
+        }
+        const chosen =
+          (preferredCaptureSourceId &&
+            sources.find((s) => s.id === preferredCaptureSourceId)) ||
+          sources[0];
+        callback({
+          video: chosen,
+          audio: process.platform === 'win32' ? 'loopback' : undefined,
+        });
+      } catch (err) {
+        console.error('[OmniCut] setDisplayMediaRequestHandler error:', err);
+        callback({});
+      }
+    });
+  }
+
   await ensureBackendRunning();
   createMainWindow();
 
