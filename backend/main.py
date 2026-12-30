@@ -1,4 +1,4 @@
-"""OmniCut Local FastAPI + WebSocket Media Engine."""
+"""OmniCut v2.0 Local FastAPI + WebSocket Media Engine."""
 
 from __future__ import annotations
 
@@ -30,15 +30,28 @@ from models.schemas import (
     AnalyzeUrlRequest,
     AudioSeparateRequest,
     AudioSeparateTaskState,
+    BeatDetectRequest,
+    BeatDetectResponse,
+    DJAutoMixRequest,
+    DJAutoMixResponse,
+    DJRemixRequest,
+    DJRemixResponse,
+    DJVisualizerRequest,
+    DJVisualizerResponse,
     DownloadTaskState,
     ExportRequest,
     ExportTaskState,
+    GenerateSfxRequest,
     ImportPathsRequest,
     MediaAsset,
     MediaMetadataResponse,
     ProjectState,
     ProjectSummary,
     RevealPathRequest,
+    SceneDetectRequest,
+    SceneDetectResponse,
+    SearchMediaRequest,
+    SearchMediaResponse,
     SilenceDetectRequest,
     SilenceDetectResponse,
     SnapshotRequest,
@@ -46,15 +59,19 @@ from models.schemas import (
     SubtitleFileExportRequest,
     SubtitleFileExportResponse,
     SystemStatusResponse,
+    ToolkitJobRequest,
+    ToolkitTaskState,
     TranscribeRequest,
     TranscribeTaskState,
     WaveformPeaksResponse,
 )
 from services.audio_sep import audio_sep_service
+from services.dj_mixer import dj_mixer_service
 from services.downloader import downloader_service
 from services.editor import editor_service, resolve_canvas_dimensions
 from services.media_bin import media_bin_service
 from services.projects import project_service
+from services.toolkit import toolkit_service
 from services.transcriber import (
     generate_ass_subtitle_file,
     generate_srt_subtitle_file,
@@ -73,13 +90,13 @@ async def lifespan(_app: FastAPI):
     ensure_workspace_dirs()
     ws_manager.set_event_loop(asyncio.get_running_loop())
     await asyncio.to_thread(editor_service.refresh_capabilities)
-    logger.info("OmniCut local backend ready at %s", WORKSPACE_DIR)
+    logger.info("OmniCut local backend v2.0 ready at %s", WORKSPACE_DIR)
     yield
 
 
 app = FastAPI(
     title="OmniCut Local Media Engine",
-    version="0.3.0",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
@@ -112,8 +129,17 @@ async def get_health() -> SystemStatusResponse:
 
 
 # ---------------------------------------------------------------------------
-# Universal Downloader Endpoints
+# Universal Downloader & Zero-API Local Video Search Endpoints
 # ---------------------------------------------------------------------------
+
+
+@app.post("/api/downloader/search", response_model=SearchMediaResponse)
+async def search_online_media(req: SearchMediaRequest) -> SearchMediaResponse:
+    try:
+        return await asyncio.to_thread(downloader_service.search_media, req.query, req.max_results)
+    except Exception as exc:
+        clean_err = str(exc).replace("\x1b[0;31mERROR:\x1b[0m", "").strip()
+        raise HTTPException(status_code=400, detail=clean_err or "Search query failed.") from exc
 
 
 @app.post("/api/downloader/analyze", response_model=MediaMetadataResponse)
@@ -231,7 +257,7 @@ async def get_media_waveform_peaks(asset_id: str, bins: int = 240) -> WaveformPe
 
 
 # ---------------------------------------------------------------------------
-# Phase 3: Voiceover Recording, Demucs Stem Separation & Whisper Subtitles
+# Voiceover Recording, Demucs Stem Separation & Whisper Subtitles
 # ---------------------------------------------------------------------------
 
 
@@ -313,6 +339,16 @@ async def list_audio_separations() -> List[AudioSeparateTaskState]:
     return audio_sep_service.list_tasks()
 
 
+@app.post("/api/audio/generate-sfx", response_model=MediaAsset)
+async def generate_studio_sfx(req: GenerateSfxRequest) -> MediaAsset:
+    try:
+        asset = await asyncio.to_thread(editor_service.generate_procedural_sfx, req)
+        await ws_manager.broadcast({"type": "media_bin_updated", "asset": asset.model_dump()})
+        return asset
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/subtitles/transcribe", response_model=TranscribeTaskState)
 async def start_subtitle_transcription(req: TranscribeRequest) -> TranscribeTaskState:
     try:
@@ -362,10 +398,31 @@ async def export_subtitle_file(req: SubtitleFileExportRequest) -> SubtitleFileEx
     )
 
 
+# ---------------------------------------------------------------------------
+# Silence Auto-Cut, Scene Cut Detection & Frame Snapshots
+# ---------------------------------------------------------------------------
+
+
 @app.post("/api/editor/detect-speech", response_model=SilenceDetectResponse)
 async def detect_speech_spans(req: SilenceDetectRequest) -> SilenceDetectResponse:
     try:
         return await asyncio.to_thread(editor_service.detect_speech_spans, req)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/editor/detect-scenes", response_model=SceneDetectResponse)
+async def detect_scene_cuts(req: SceneDetectRequest) -> SceneDetectResponse:
+    try:
+        return await asyncio.to_thread(editor_service.detect_scene_cuts, req)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/editor/detect-beats", response_model=BeatDetectResponse)
+async def detect_audio_beats(req: BeatDetectRequest) -> BeatDetectResponse:
+    try:
+        return await asyncio.to_thread(editor_service.detect_audio_beats, req)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -385,7 +442,112 @@ async def capture_frame_snapshot(req: SnapshotRequest) -> MediaAsset:
 
 
 # ---------------------------------------------------------------------------
-# Phase 2: Project Workspace & FFmpeg Multi-Track Export Endpoints
+# 8-in-1 Local Media Toolkit Endpoints
+# ---------------------------------------------------------------------------
+
+
+@app.post("/api/toolkit/start", response_model=ToolkitTaskState)
+async def start_toolkit_job(req: ToolkitJobRequest) -> ToolkitTaskState:
+    try:
+        return toolkit_service.start_job(req)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/toolkit/tasks", response_model=List[ToolkitTaskState])
+async def list_toolkit_tasks() -> List[ToolkitTaskState]:
+    return toolkit_service.list_tasks()
+
+
+@app.post("/api/toolkit/cancel/{task_id}", response_model=ToolkitTaskState)
+async def cancel_toolkit_task(task_id: str) -> ToolkitTaskState:
+    task = toolkit_service.cancel_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Toolkit task not found.")
+    return task
+
+
+@app.delete("/api/toolkit/tasks/{task_id}")
+async def delete_toolkit_task(task_id: str) -> dict:
+    removed = toolkit_service.remove_task(task_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail="Toolkit task not found.")
+    return {"removed": True, "task_id": task_id}
+
+
+# ---------------------------------------------------------------------------
+# DJ Studio ("DJ Place") Live Mix Recording & Offline Automix Endpoints
+# ---------------------------------------------------------------------------
+
+
+@app.post("/api/dj/automix", response_model=DJAutoMixResponse)
+async def render_dj_automix(req: DJAutoMixRequest) -> DJAutoMixResponse:
+    try:
+        res = await asyncio.to_thread(dj_mixer_service.render_automix, req)
+        if res.asset:
+            await ws_manager.broadcast({"type": "media_bin_updated", "asset": res.asset.model_dump()})
+        return res
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/dj/recording", response_model=MediaAsset)
+async def save_dj_live_recording(file: UploadFile = File(...)) -> MediaAsset:
+    ext = Path(file.filename or "dj_mix.webm").suffix or ".webm"
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Empty DJ mix recording received.")
+    try:
+        asset = await asyncio.to_thread(dj_mixer_service.save_live_dj_recording, raw_bytes, ext)
+        await ws_manager.broadcast({"type": "media_bin_updated", "asset": asset.model_dump()})
+        return asset
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/dj/visualizer", response_model=DJVisualizerResponse)
+async def render_dj_visualizer(req: DJVisualizerRequest) -> DJVisualizerResponse:
+    try:
+        res = await asyncio.to_thread(dj_mixer_service.render_visualizer_video, req)
+        if res.asset:
+            await ws_manager.broadcast({"type": "media_bin_updated", "asset": res.asset.model_dump()})
+        return res
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/dj/remix", response_model=DJRemixResponse)
+async def render_dj_remix(req: DJRemixRequest) -> DJRemixResponse:
+    try:
+        res = await asyncio.to_thread(dj_mixer_service.render_remix_fx, req)
+        if res.asset:
+            await ws_manager.broadcast({"type": "media_bin_updated", "asset": res.asset.model_dump()})
+        return res
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/capture/save", response_model=MediaAsset)
+async def save_screen_capture(file: UploadFile = File(...), prefix: str = "Capture") -> MediaAsset:
+    ext = Path(file.filename or "capture.webm").suffix or ".webm"
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Empty capture recording received.")
+    try:
+        asset = await asyncio.to_thread(
+            editor_service.save_screen_capture_recording,
+            raw_bytes,
+            ext,
+            prefix,
+        )
+        await ws_manager.broadcast({"type": "media_bin_updated", "asset": asset.model_dump()})
+        return asset
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# Project Workspace & FFmpeg Multi-Track Export Endpoints
 # ---------------------------------------------------------------------------
 
 
@@ -470,6 +632,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 "exports": [e.model_dump() for e in editor_service.list_export_tasks()],
                 "transcriptions": [t.model_dump() for t in transcriber_service.list_tasks()],
                 "separations": [s.model_dump() for s in audio_sep_service.list_tasks()],
+                "toolkit_tasks": [k.model_dump() for k in toolkit_service.list_tasks()],
                 "media_count": len(media_bin_service.list_assets()),
             }
         )
