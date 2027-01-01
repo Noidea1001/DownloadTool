@@ -1,6 +1,13 @@
 import type {
   AspectRatio,
   AudioSeparateTask,
+  BeatDetectResponse,
+  DJAutoMixPayload,
+  DJAutoMixResponse,
+  DJRemixPayload,
+  DJRemixResponse,
+  DJVisualizerPayload,
+  DJVisualizerResponse,
   DownloadTask,
   ExportRequestPayload,
   ExportTask,
@@ -8,12 +15,17 @@ import type {
   MediaMetadata,
   ProjectState,
   ProjectSummary,
+  SceneDetectResponse,
+  SearchMediaResponse,
+  SfxPresetId,
   SilenceDetectResponse,
   StartDownloadPayload,
   SubtitleCue,
   SubtitleFileExportResponse,
   SubtitleStyle,
   SystemStatus,
+  ToolkitJobPayload,
+  ToolkitTask,
   TranscribeRequestPayload,
   TranscribeTask,
   WaveformPeaksResponse,
@@ -61,6 +73,12 @@ export function resolveBackendMediaUrl(urlOrPath: string | null): string | null 
 
 export const api = {
   getHealth: () => requestJson<SystemStatus>('/api/health'),
+
+  searchMedia: (query: string, maxResults = 8) =>
+    requestJson<SearchMediaResponse>('/api/downloader/search', {
+      method: 'POST',
+      body: JSON.stringify({ query, max_results: maxResults }),
+    }),
 
   analyzeUrl: (url: string) =>
     requestJson<MediaMetadata>('/api/downloader/analyze', {
@@ -118,7 +136,7 @@ export const api = {
   getWaveformPeaks: (assetId: string, bins = 240) =>
     requestJson<WaveformPeaksResponse>(`/api/media/peaks/${assetId}?bins=${bins}`),
 
-  // Phase 3: Microphone Voiceover, Demucs Separation & Whisper Subtitles
+  // Microphone Voiceover, Demucs Separation & Whisper Subtitles
   uploadVoiceoverBlob: async (blob: Blob, ext = '.webm'): Promise<MediaAsset> => {
     const formData = new FormData();
     formData.append('file', blob, `voiceover${ext}`);
@@ -147,6 +165,12 @@ export const api = {
 
   listAudioSeparations: () => requestJson<AudioSeparateTask[]>('/api/audio/separations'),
 
+  generateStudioSfx: (preset: SfxPresetId, durationSec = 2.0) =>
+    requestJson<MediaAsset>('/api/audio/generate-sfx', {
+      method: 'POST',
+      body: JSON.stringify({ preset, duration_sec: durationSec }),
+    }),
+
   startTranscription: (payload: TranscribeRequestPayload) =>
     requestJson<TranscribeTask>('/api/subtitles/transcribe', {
       method: 'POST',
@@ -167,7 +191,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  // Phase 4: Silence Auto-Cut & Frame Snapshot
+  // Silence Auto-Cut, Scene Cut Detection & Frame Snapshot
   detectSpeechSpans: (payload: {
     asset_id: string;
     source_start: number;
@@ -181,6 +205,28 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  detectSceneCuts: (payload: {
+    asset_id: string;
+    source_start: number;
+    source_end: number;
+    threshold?: number;
+    min_scene_sec?: number;
+  }) =>
+    requestJson<SceneDetectResponse>('/api/editor/detect-scenes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  detectAudioBeats: (payload: {
+    asset_id: string;
+    every_n_beats?: 1 | 2 | 4;
+    max_markers?: number;
+  }) =>
+    requestJson<BeatDetectResponse>('/api/editor/detect-beats', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   captureSnapshot: (assetId: string, sourceTimeSec: number) =>
     requestJson<MediaAsset>('/api/editor/snapshot', {
       method: 'POST',
@@ -189,6 +235,87 @@ export const api = {
         source_time_sec: sourceTimeSec,
       }),
     }),
+
+  // 8-in-1 Local Media Toolkit
+  startToolkitJob: (payload: ToolkitJobPayload) =>
+    requestJson<ToolkitTask>('/api/toolkit/start', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  listToolkitTasks: () => requestJson<ToolkitTask[]>('/api/toolkit/tasks'),
+
+  cancelToolkitTask: (taskId: string) =>
+    requestJson<ToolkitTask>(`/api/toolkit/cancel/${taskId}`, {
+      method: 'POST',
+    }),
+
+  deleteToolkitTask: (taskId: string) =>
+    requestJson<{ removed: boolean; task_id: string }>(`/api/toolkit/tasks/${taskId}`, {
+      method: 'DELETE',
+    }),
+
+  // DJ Place: Offline FFmpeg Automix & Live Mix Recording
+  renderDjAutomix: (payload: DJAutoMixPayload) =>
+    requestJson<DJAutoMixResponse>('/api/dj/automix', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  renderDjRemix: (payload: DJRemixPayload) =>
+    requestJson<DJRemixResponse>('/api/dj/remix', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  renderDjVisualizer: (payload: DJVisualizerPayload) =>
+    requestJson<DJVisualizerResponse>('/api/dj/visualizer', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  uploadCaptureBlob: async (blob: Blob, prefix = 'ScreenCapture', ext = '.webm'): Promise<MediaAsset> => {
+    const formData = new FormData();
+    formData.append('file', blob, `capture${ext}`);
+    const response = await fetch(
+      `${API_BASE_URL}/api/capture/save?prefix=${encodeURIComponent(prefix)}`,
+      {
+        method: 'POST',
+        body: formData,
+      }
+    );
+    if (!response.ok) {
+      let detail = `Capture save failed (${response.status})`;
+      try {
+        const payload = await response.json();
+        if (payload?.detail) detail = String(payload.detail);
+      } catch {
+        // ignore
+      }
+      throw new Error(detail);
+    }
+    return response.json() as Promise<MediaAsset>;
+  },
+
+  uploadDjRecordingBlob: async (blob: Blob, ext = '.webm'): Promise<MediaAsset> => {
+    const formData = new FormData();
+    formData.append('file', blob, `dj_live_mix${ext}`);
+    const response = await fetch(`${API_BASE_URL}/api/dj/recording`, {
+      method: 'POST',
+      body: formData,
+    });
+    if (!response.ok) {
+      let detail = `DJ recording save failed (${response.status})`;
+      try {
+        const payload = await response.json();
+        if (payload?.detail) detail = String(payload.detail);
+      } catch {
+        // ignore
+      }
+      throw new Error(detail);
+    }
+    return response.json() as Promise<MediaAsset>;
+  },
 
   // Project Workspace Persistence
   listProjects: () => requestJson<ProjectSummary[]>('/api/projects'),
