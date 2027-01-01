@@ -3,10 +3,12 @@ import { api } from '../services/api';
 import type {
   AudioSeparateTask,
   MediaAsset,
+  SfxPresetId,
   TimelineClip,
   TrackKind,
 } from '../types';
 import { formatTimecode } from '../utils/formatters';
+import { Switch } from './Switch';
 
 interface VoiceAudioPanelProps {
   mediaAssets: MediaAsset[];
@@ -16,6 +18,7 @@ interface VoiceAudioPanelProps {
   audioSepTasks: AudioSeparateTask[];
   onAudioSepTaskUpsert: (task: AudioSeparateTask) => void;
   onVoiceoverRecorded: (asset: MediaAsset, startTimelineSec: number) => void;
+  onSfxGenerated?: (asset: MediaAsset, startTimelineSec: number) => void;
   onPlaceStemOnTrack: (assetId: string, track: TrackKind, alignToClip?: TimelineClip | null) => void;
   onSplitClipToStems: (clip: TimelineClip, vocalsAssetId: string, instAssetId: string) => void;
   onSetPlayingForDub: (playing: boolean) => void;
@@ -29,11 +32,11 @@ export const VoiceAudioPanel: React.FC<VoiceAudioPanelProps> = ({
   audioSepTasks,
   onAudioSepTaskUpsert,
   onVoiceoverRecorded,
+  onSfxGenerated,
   onPlaceStemOnTrack,
   onSplitClipToStems,
   onSetPlayingForDub,
 }) => {
-  // Microphone Voiceover Recorder State
   const [isRecording, setIsRecording] = useState(false);
   const [dubPlayback, setDubPlayback] = useState(true);
   const [recordElapsed, setRecordElapsed] = useState(0);
@@ -49,13 +52,30 @@ export const VoiceAudioPanel: React.FC<VoiceAudioPanelProps> = ({
   const timerRef = useRef<number>(0);
   const streamRef = useRef<MediaStream | null>(null);
 
-  // Demucs Separation State
   const audibleAssets = mediaAssets.filter(
     (a) => a.has_audio && (a.media_type === 'video' || a.media_type === 'audio')
   );
   const [targetAssetId, setTargetAssetId] = useState<string>('');
   const [startingSep, setStartingSep] = useState(false);
   const [sepError, setSepError] = useState<string | null>(null);
+  const [generatingSfx, setGeneratingSfx] = useState<SfxPresetId | null>(null);
+
+  const handleGenerateSfx = async (preset: SfxPresetId, dur = 1.8) => {
+    setGeneratingSfx(preset);
+    setVoError(null);
+    try {
+      const asset = await api.generateStudioSfx(preset, dur);
+      if (onSfxGenerated) {
+        onSfxGenerated(asset, playhead);
+      } else {
+        onVoiceoverRecorded(asset, playhead);
+      }
+    } catch (err) {
+      setVoError(err instanceof Error ? err.message : 'Failed to synthesize SFX');
+    } finally {
+      setGeneratingSfx(null);
+    }
+  };
 
   useEffect(() => {
     if (selectedClip && audibleAssets.some((a) => a.id === selectedClip.asset_id)) {
@@ -110,7 +130,6 @@ export const VoiceAudioPanel: React.FC<VoiceAudioPanelProps> = ({
       recordStartTimelineRef.current = playhead;
       setRecordElapsed(0);
 
-      // Real-time microphone level meter via Web Audio API AnalyserNode
       const audioCtx = new AudioContext();
       audioCtxRef.current = audioCtx;
       const source = audioCtx.createMediaStreamSource(stream);
@@ -170,7 +189,7 @@ export const VoiceAudioPanel: React.FC<VoiceAudioPanelProps> = ({
       setVoError(
         err instanceof Error
           ? err.message
-          : 'Microphone access unavailable. Check system audio input permissions.'
+          : 'Microphone access unavailable. Check system input permissions.'
       );
     }
   };
@@ -200,36 +219,34 @@ export const VoiceAudioPanel: React.FC<VoiceAudioPanelProps> = ({
 
   return (
     <div className="space-y-5 text-xs">
-      {/* 1. Microphone Voiceover Studio */}
+      {/* 1. Microphone Voiceover Recorder */}
       <div className="space-y-3">
         <div className="flex items-center justify-between">
-          <span
-            style={{ color: 'var(--oc-muted)' }}
-            className="text-[10px] font-mono uppercase tracking-[0.1em]"
-          >
-            Voiceover Recorder
+          <span style={{ color: 'var(--oc-muted)' }} className="font-medium">
+            Voiceover Capture
           </span>
-          <span style={{ color: 'var(--oc-subtle)' }} className="text-[10px] font-mono tabular-nums">
+          <span style={{ color: 'var(--oc-subtle)' }} className="text-[11px] font-mono tabular-nums">
             VO @ {formatTimecode(isRecording ? recordStartTimelineRef.current : playhead)}
           </span>
         </div>
 
-        <div className="oc-card rounded p-3 space-y-2.5">
-          {/* Live Input Level Meter */}
+        <div className="oc-card rounded-lg p-3 space-y-3">
           <div>
             <div
               style={{ color: 'var(--oc-muted)' }}
-              className="flex items-center justify-between text-[10px] font-mono mb-1 tabular-nums"
+              className="flex items-center justify-between text-[11px] mb-1 tabular-nums"
             >
-              <span>{isRecording ? 'RECORDING LIVE' : 'MIC LEVEL'}</span>
-              <span>{isRecording ? formatTimecode(recordElapsed) : `${inputLevel}%`}</span>
+              <span>{isRecording ? 'Recording live' : 'Input meter'}</span>
+              <span className="font-mono">
+                {isRecording ? formatTimecode(recordElapsed) : `${inputLevel}%`}
+              </span>
             </div>
             <div
               style={{ backgroundColor: 'var(--oc-input)' }}
-              className="h-2 w-full rounded-sm overflow-hidden"
+              className="h-1.5 w-full rounded-full overflow-hidden"
             >
               <div
-                className={`h-full transition-all duration-75 ${
+                className={`h-full transition-all duration-75 rounded-full ${
                   inputLevel > 85
                     ? 'bg-rose-500'
                     : inputLevel > 55
@@ -241,108 +258,118 @@ export const VoiceAudioPanel: React.FC<VoiceAudioPanelProps> = ({
             </div>
           </div>
 
-          <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              disabled={isRecording}
-              checked={dubPlayback}
-              onChange={(e) => setDubPlayback(e.target.checked)}
-              className="w-3.5 h-3.5 rounded accent-sky-500"
-            />
-            <span style={{ color: 'var(--oc-muted)' }} className="text-[11px]">
-              Play timeline while recording (live dub)
-            </span>
-          </label>
+          <Switch
+            checked={dubPlayback}
+            onChange={setDubPlayback}
+            disabled={isRecording}
+            label="Play sequence while recording"
+          />
 
           {isRecording ? (
             <button
               type="button"
               onClick={handleStopRecording}
-              className="w-full h-8 rounded text-xs font-semibold border border-rose-500/50 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30"
+              className="w-full h-8 rounded-md text-xs font-semibold border border-rose-500/45 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30"
             >
-              Stop & Insert onto VO Track
+              Stop & Place on VO
             </button>
           ) : (
             <button
               type="button"
               disabled={uploadingVo}
               onClick={handleStartRecording}
-              className="w-full h-8 rounded text-xs font-semibold oc-btn-primary disabled:opacity-40"
+              className="w-full h-8 rounded-md text-xs font-semibold oc-btn-primary disabled:opacity-35"
             >
-              {uploadingVo ? 'Normalizing WAV...' : 'Record Voiceover'}
+              {uploadingVo ? 'Saving WAV...' : 'Record Voiceover'}
             </button>
           )}
 
           {voError && (
-            <div className="p-2 rounded border border-rose-500/30 bg-rose-500/10 text-[11px] text-rose-300 break-words">
+            <div className="p-2 rounded border border-rose-500/25 bg-rose-500/10 text-[11px] text-rose-300 break-words">
               {voError}
             </div>
           )}
         </div>
       </div>
 
-      {/* 2. AI Vocal & Instrumental Isolation (Demucs) */}
-      <div
-        style={{ borderTop: '1px solid var(--oc-border)' }}
-        className="pt-4 space-y-3"
-      >
+      {/* 2. Procedural Studio Foley & SFX Generator */}
+      <div style={{ borderTop: '1px solid var(--oc-border)' }} className="pt-4 space-y-2.5">
         <div className="flex items-center justify-between">
-          <span
-            style={{ color: 'var(--oc-muted)' }}
-            className="text-[10px] font-mono uppercase tracking-[0.1em]"
-          >
-            AI Stem Separator (Demucs)
+          <span style={{ color: 'var(--oc-muted)' }} className="font-medium">
+            Studio SFX Generator
           </span>
-          <span style={{ color: 'var(--oc-subtle)' }} className="text-[10px] font-mono">
-            LOCAL
+          <span style={{ color: 'var(--oc-subtle)' }} className="text-[10.5px] font-mono">
+            48kHz Stereo WAV → A1
           </span>
         </div>
 
-        <p style={{ color: 'var(--oc-muted)' }} className="text-[11px] leading-relaxed">
-          Isolate clean Vocals and Background Music/SFX into separate WAV stems so you can cut or
-          mute either layer independently.
+        <div className="grid grid-cols-2 gap-1.5">
+          {(
+            [
+              { id: 'whoosh_transition', label: 'Whoosh Sweep', dur: 1.2 },
+              { id: 'cinematic_boom', label: 'Cinema Boom', dur: 2.2 },
+              { id: 'cyber_riser', label: 'Cyber Riser', dur: 2.4 },
+              { id: 'censor_beep', label: '1kHz Censor', dur: 0.9 },
+              { id: 'lofi_vinyl', label: 'Lo-Fi Vinyl', dur: 4.0 },
+              { id: 'glass_chime', label: 'Crystal Chime', dur: 1.8 },
+            ] as Array<{ id: SfxPresetId; label: string; dur: number }>
+          ).map((sfx) => (
+            <button
+              key={sfx.id}
+              type="button"
+              disabled={generatingSfx !== null}
+              onClick={() => handleGenerateSfx(sfx.id, sfx.dur)}
+              className="h-7 px-2.5 rounded-md text-[11px] font-medium text-left oc-btn-secondary disabled:opacity-40 truncate"
+            >
+              {generatingSfx === sfx.id ? 'Synthesizing...' : `+ ${sfx.label}`}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* 3. Local AI Stem Isolation (Demucs) */}
+      <div style={{ borderTop: '1px solid var(--oc-border)' }} className="pt-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <span style={{ color: 'var(--oc-muted)' }} className="font-medium">
+            Stem Isolation (Demucs)
+          </span>
+        </div>
+
+        <p style={{ color: 'var(--oc-muted)' }} className="text-[11.5px] leading-relaxed">
+          Split vocals and background music into separate local WAV tracks.
         </p>
 
-        <div>
-          <label
-            style={{ color: 'var(--oc-muted)' }}
-            className="block text-[10px] font-mono uppercase mb-1"
-          >
-            Source Media Asset
-          </label>
-          <select
-            value={targetAssetId}
-            onChange={(e) => setTargetAssetId(e.target.value)}
-            className="w-full h-8 px-2 rounded text-xs oc-input"
-          >
-            {audibleAssets.length === 0 ? (
-              <option value="">No audible assets in Media Bin</option>
-            ) : (
-              audibleAssets.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                </option>
-              ))
-            )}
-          </select>
-        </div>
+        <select
+          value={targetAssetId}
+          onChange={(e) => setTargetAssetId(e.target.value)}
+          className="w-full h-8 px-2.5 rounded-md text-xs oc-input"
+        >
+          {audibleAssets.length === 0 ? (
+            <option value="">No audible media in Bin</option>
+          ) : (
+            audibleAssets.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))
+          )}
+        </select>
 
         <button
           type="button"
           disabled={!targetAssetId || startingSep}
           onClick={handleStartSeparation}
-          className="w-full h-8 rounded text-xs font-semibold oc-btn-secondary disabled:opacity-40"
+          className="w-full h-8 rounded-md text-xs font-medium oc-btn-secondary disabled:opacity-35"
         >
           {startingSep ? 'Starting Demucs...' : 'Separate Vocals & Music'}
         </button>
 
         {sepError && (
-          <div className="p-2 rounded border border-rose-500/30 bg-rose-500/10 text-[11px] text-rose-300 break-words">
+          <div className="p-2 rounded border border-rose-500/25 bg-rose-500/10 text-[11px] text-rose-300 break-words">
             {sepError}
           </div>
         )}
 
-        {/* Active & Completed Demucs Jobs */}
         {audioSepTasks.length > 0 && (
           <div className="space-y-2 pt-1">
             {audioSepTasks.slice(0, 4).map((task) => {
@@ -354,33 +381,35 @@ export const VoiceAudioPanel: React.FC<VoiceAudioPanelProps> = ({
                 selectedClip.asset_id === task.asset_id;
 
               return (
-                <div key={task.task_id} className="oc-card rounded p-2.5 space-y-2">
+                <div key={task.task_id} className="oc-card rounded-lg p-2.5 space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium truncate" title={task.source_name}>
+                    <span className="text-xs font-medium truncate" title={task.source_name}>
                       {task.source_name}
                     </span>
-                    <span className="text-[10px] font-mono tabular-nums shrink-0">
+                    <span className="text-[10.5px] font-mono tabular-nums shrink-0">
                       {task.progress.toFixed(0)}%
                     </span>
                   </div>
 
                   <div
                     style={{ backgroundColor: 'var(--oc-input)' }}
-                    className="h-1.5 w-full rounded-sm overflow-hidden"
+                    className="h-1 w-full rounded-full overflow-hidden"
                   >
                     <div
-                      className={`h-full transition-all duration-150 ${
-                        task.status === 'completed'
-                          ? 'bg-emerald-500'
-                          : task.status === 'error'
-                            ? 'bg-rose-500'
-                            : 'bg-sky-500'
-                      }`}
-                      style={{ width: `${Math.min(100, Math.max(0, task.progress))}%` }}
+                      className="h-full transition-all duration-150 rounded-full"
+                      style={{
+                        width: `${Math.min(100, Math.max(0, task.progress))}%`,
+                        backgroundColor:
+                          task.status === 'completed'
+                            ? '#10b981'
+                            : task.status === 'error'
+                              ? '#f43f5e'
+                              : 'var(--oc-accent)',
+                      }}
                     />
                   </div>
 
-                  <div style={{ color: 'var(--oc-muted)' }} className="text-[10px] font-mono">
+                  <div style={{ color: 'var(--oc-muted)' }} className="text-[11px]">
                     {task.error || task.stage_text}
                   </div>
 
@@ -394,18 +423,18 @@ export const VoiceAudioPanel: React.FC<VoiceAudioPanelProps> = ({
                             onClick={() =>
                               onPlaceStemOnTrack(task.vocals_asset_id!, 'voiceover', selectedClip)
                             }
-                            className="h-6 px-2 rounded text-[10px] font-medium oc-btn-secondary"
+                            className="h-6 px-2 rounded-md text-[11px] font-medium oc-btn-secondary"
                           >
-                            + Vocals (VO)
+                            + Vocals
                           </button>
                           <button
                             type="button"
                             onClick={() =>
                               onPlaceStemOnTrack(task.instrumental_asset_id!, 'audio', selectedClip)
                             }
-                            className="h-6 px-2 rounded text-[10px] font-medium oc-btn-secondary"
+                            className="h-6 px-2 rounded-md text-[11px] font-medium oc-btn-secondary"
                           >
-                            + Music (A1)
+                            + Music
                           </button>
                         </div>
 
@@ -419,9 +448,9 @@ export const VoiceAudioPanel: React.FC<VoiceAudioPanelProps> = ({
                                 task.instrumental_asset_id!
                               )
                             }
-                            className="w-full h-6 px-2 rounded text-[10px] font-semibold oc-btn-primary"
+                            className="w-full h-6 px-2 rounded-md text-[11px] font-semibold oc-btn-primary"
                           >
-                            Mute Clip Audio & Sync Both Stems
+                            Replace Clip Audio with Stems
                           </button>
                         )}
                       </div>
