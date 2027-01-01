@@ -13,6 +13,7 @@ import type {
   WhisperModelSize,
 } from '../types';
 import { formatTimecode } from '../utils/formatters';
+import { Switch } from './Switch';
 
 interface SubtitlesPanelProps {
   projectName: string;
@@ -103,7 +104,7 @@ const STYLE_PRESETS: Array<{
   },
   {
     id: 'minimal_mono',
-    label: 'Tech Mono',
+    label: 'Studio Mono',
     style: {
       preset: 'minimal_mono',
       font_family: 'Consolas',
@@ -159,6 +160,12 @@ export const SubtitlesPanel: React.FC<SubtitlesPanelProps> = ({
   const [errText, setErrText] = useState<string | null>(null);
   const [exportedPath, setExportedPath] = useState<string | null>(null);
 
+  const audibleAssets = mediaAssets.filter(
+    (a) => a.has_audio && (a.media_type === 'video' || a.media_type === 'audio')
+  );
+
+  const isRunning = activeTask?.status === 'queued' || activeTask?.status === 'processing';
+
   const handleExportSubFile = async (format: 'srt' | 'ass') => {
     if (subtitles.length === 0) return;
     setErrText(null);
@@ -175,12 +182,6 @@ export const SubtitlesPanel: React.FC<SubtitlesPanelProps> = ({
       setErrText(err instanceof Error ? err.message : 'Subtitle export failed');
     }
   };
-
-  const audibleAssets = mediaAssets.filter(
-    (a) => a.has_audio && (a.media_type === 'video' || a.media_type === 'audio')
-  );
-
-  const isRunning = activeTask?.status === 'queued' || activeTask?.status === 'processing';
 
   const handleGenerate = async () => {
     setSubmitting(true);
@@ -249,146 +250,108 @@ export const SubtitlesPanel: React.FC<SubtitlesPanelProps> = ({
 
   return (
     <div className="space-y-4 text-xs">
-      {/* 1. AI Auto-Transcription Generator */}
+      {/* 1. Whisper Auto-Captions */}
       <div className="space-y-2.5">
-        <div className="flex items-center justify-between">
-          <span
-            style={{ color: 'var(--oc-muted)' }}
-            className="text-[10px] font-mono uppercase tracking-[0.1em]"
-          >
-            Auto-Subtitles (faster-whisper)
-          </span>
-          <span style={{ color: 'var(--oc-subtle)' }} className="text-[10px] font-mono">
-            WORD TIMESTAMPS
-          </span>
-        </div>
+        <span style={{ color: 'var(--oc-muted)' }} className="block font-medium">
+          Speech-to-Text (faster-whisper)
+        </span>
 
-        <div>
-          <label
-            style={{ color: 'var(--oc-muted)' }}
-            className="block text-[10px] font-mono uppercase mb-1"
-          >
-            Audio Source
-          </label>
-          <select
-            value={sourceMode}
-            onChange={(e) => setSourceMode(e.target.value)}
-            className="w-full h-8 px-2 rounded text-xs oc-input"
-          >
-            <option value="__timeline__">Edited Timeline Sequence ({clips.length} clips)</option>
-            {audibleAssets.map((a) => (
-              <option key={a.id} value={a.id}>
-                Asset: {a.name}
-              </option>
-            ))}
-          </select>
-        </div>
+        <select
+          value={sourceMode}
+          onChange={(e) => setSourceMode(e.target.value)}
+          className="w-full h-8 px-2.5 rounded-md text-xs oc-input"
+        >
+          <option value="__timeline__">Timeline Sequence ({clips.length} clips)</option>
+          {audibleAssets.map((a) => (
+            <option key={a.id} value={a.id}>
+              Asset: {a.name}
+            </option>
+          ))}
+        </select>
 
         <div className="grid grid-cols-3 gap-1.5">
-          <div>
-            <label
-              style={{ color: 'var(--oc-muted)' }}
-              className="block text-[10px] font-mono uppercase mb-1"
-            >
-              Model
-            </label>
-            <select
-              value={modelSize}
-              onChange={(e) => setModelSize(e.target.value as WhisperModelSize)}
-              className="w-full h-7 px-1.5 rounded text-[11px] font-mono oc-input"
-            >
-              <option value="tiny">Tiny</option>
-              <option value="base">Base</option>
-              <option value="small">Small</option>
-            </select>
-          </div>
+          <select
+            value={modelSize}
+            onChange={(e) => setModelSize(e.target.value as WhisperModelSize)}
+            className="h-7 px-2 rounded-md text-[11px] oc-input"
+            title="Whisper Model Size"
+          >
+            <option value="tiny">Tiny</option>
+            <option value="base">Base</option>
+            <option value="small">Small</option>
+          </select>
 
-          <div>
-            <label
-              style={{ color: 'var(--oc-muted)' }}
-              className="block text-[10px] font-mono uppercase mb-1"
-            >
-              Words/Line
-            </label>
-            <select
-              value={maxWords}
-              onChange={(e) => setMaxWords(Number(e.target.value))}
-              className="w-full h-7 px-1.5 rounded text-[11px] font-mono oc-input"
-            >
-              <option value={3}>3 words</option>
-              <option value={5}>5 words</option>
-              <option value={8}>8 words</option>
-            </select>
-          </div>
+          <select
+            value={maxWords}
+            onChange={(e) => setMaxWords(Number(e.target.value))}
+            className="h-7 px-2 rounded-md text-[11px] oc-input"
+            title="Words per Caption"
+          >
+            <option value={3}>3 words</option>
+            <option value={5}>5 words</option>
+            <option value={8}>8 words</option>
+          </select>
 
-          <div>
-            <label
-              style={{ color: 'var(--oc-muted)' }}
-              className="block text-[10px] font-mono uppercase mb-1"
-            >
-              Lang
-            </label>
-            <select
-              value={language}
-              onChange={(e) => setLanguage(e.target.value)}
-              className="w-full h-7 px-1.5 rounded text-[11px] font-mono oc-input"
-            >
-              <option value="">Auto</option>
-              <option value="en">EN</option>
-              <option value="vi">VI</option>
-              <option value="zh">ZH</option>
-              <option value="ja">JA</option>
-              <option value="ko">KO</option>
-              <option value="es">ES</option>
-              <option value="fr">FR</option>
-            </select>
-          </div>
+          <select
+            value={language}
+            onChange={(e) => setLanguage(e.target.value)}
+            className="h-7 px-2 rounded-md text-[11px] oc-input"
+            title="Spoken Language"
+          >
+            <option value="">Auto</option>
+            <option value="en">EN</option>
+            <option value="vi">VI</option>
+            <option value="zh">ZH</option>
+            <option value="ja">JA</option>
+            <option value="ko">KO</option>
+            <option value="es">ES</option>
+            <option value="fr">FR</option>
+          </select>
         </div>
 
         <button
           type="button"
           disabled={submitting || isRunning}
           onClick={handleGenerate}
-          className="w-full h-8 rounded text-xs font-semibold oc-btn-primary disabled:opacity-40"
+          className="w-full h-8 rounded-md text-xs font-semibold oc-btn-primary disabled:opacity-35"
         >
           {isRunning
             ? `Transcribing (${activeTask?.progress.toFixed(0)}%)...`
-            : 'Generate Subtitles'}
+            : 'Generate Captions'}
         </button>
 
         {activeTask && (isRunning || activeTask.status === 'error') && (
-          <div className="oc-card rounded p-2.5 space-y-1.5">
+          <div className="oc-card rounded-lg p-2.5 space-y-1.5">
             <div
               style={{ backgroundColor: 'var(--oc-input)' }}
-              className="h-1.5 w-full rounded-sm overflow-hidden"
+              className="h-1 w-full rounded-full overflow-hidden"
             >
               <div
-                className={`h-full transition-all duration-150 ${
-                  activeTask.status === 'error' ? 'bg-rose-500' : 'bg-sky-500'
-                }`}
-                style={{ width: `${Math.min(100, Math.max(0, activeTask.progress))}%` }}
+                className="h-full transition-all duration-150 rounded-full"
+                style={{
+                  width: `${Math.min(100, Math.max(0, activeTask.progress))}%`,
+                  backgroundColor:
+                    activeTask.status === 'error' ? '#f43f5e' : 'var(--oc-accent)',
+                }}
               />
             </div>
-            <div style={{ color: 'var(--oc-muted)' }} className="text-[10px] font-mono break-words">
+            <div style={{ color: 'var(--oc-muted)' }} className="text-[11px] break-words">
               {activeTask.error || activeTask.stage_text}
             </div>
           </div>
         )}
 
         {errText && (
-          <div className="p-2 rounded border border-rose-500/30 bg-rose-500/10 text-[11px] text-rose-300 break-words">
+          <div className="p-2 rounded border border-rose-500/25 bg-rose-500/10 text-[11px] text-rose-300 break-words">
             {errText}
           </div>
         )}
       </div>
 
-      {/* 2. CapCut-Style Visual Presets & .ass Styling */}
-      <div style={{ borderTop: '1px solid var(--oc-border)' }} className="pt-3 space-y-2.5">
-        <span
-          style={{ color: 'var(--oc-muted)' }}
-          className="block text-[10px] font-mono uppercase tracking-[0.1em]"
-        >
-          Caption Style (.ass Burn-In)
+      {/* 2. Caption Style */}
+      <div style={{ borderTop: '1px solid var(--oc-border)' }} className="pt-3.5 space-y-3">
+        <span style={{ color: 'var(--oc-muted)' }} className="block font-medium">
+          Style & Burn-In
         </span>
 
         <div className="grid grid-cols-2 gap-1.5">
@@ -400,10 +363,10 @@ export const SubtitlesPanel: React.FC<SubtitlesPanelProps> = ({
                 type="button"
                 onClick={() => onChangeStyle(p.style)}
                 style={{
-                  borderColor: active ? '#38bdf8' : 'var(--oc-border)',
-                  backgroundColor: active ? 'var(--oc-active)' : 'var(--oc-elevated)',
+                  borderColor: active ? 'var(--oc-accent)' : 'var(--oc-border)',
+                  backgroundColor: active ? 'var(--oc-accent-soft)' : 'var(--oc-elevated)',
                 }}
-                className="h-7 px-2 rounded border text-[11px] font-medium text-left truncate"
+                className="h-7 px-2.5 rounded-md border text-xs font-medium text-left truncate transition-colors"
               >
                 {p.label}
               </button>
@@ -411,159 +374,113 @@ export const SubtitlesPanel: React.FC<SubtitlesPanelProps> = ({
           })}
         </div>
 
-        {/* Colors & Position */}
-        <div className="grid grid-cols-3 gap-2">
-          <div>
-            <label
-              style={{ color: 'var(--oc-muted)' }}
-              className="block text-[10px] font-mono uppercase mb-1"
-            >
-              Text
-            </label>
-            <input
-              type="color"
-              value={style.primary_color}
-              onChange={(e) => onChangeStyle({ primary_color: e.target.value })}
-              className="w-full h-7 rounded border cursor-pointer bg-transparent"
-              style={{ borderColor: 'var(--oc-border-strong)' }}
-            />
-          </div>
-          <div>
-            <label
-              style={{ color: 'var(--oc-muted)' }}
-              className="block text-[10px] font-mono uppercase mb-1"
-            >
-              Highlight
-            </label>
-            <input
-              type="color"
-              value={style.highlight_color}
-              onChange={(e) => onChangeStyle({ highlight_color: e.target.value })}
-              className="w-full h-7 rounded border cursor-pointer bg-transparent"
-              style={{ borderColor: 'var(--oc-border-strong)' }}
-            />
-          </div>
-          <div>
-            <label
-              style={{ color: 'var(--oc-muted)' }}
-              className="block text-[10px] font-mono uppercase mb-1"
-            >
-              Outline
-            </label>
-            <input
-              type="color"
-              value={style.outline_color}
-              onChange={(e) => onChangeStyle({ outline_color: e.target.value })}
-              className="w-full h-7 rounded border cursor-pointer bg-transparent"
-              style={{ borderColor: 'var(--oc-border-strong)' }}
-            />
+        <div className="flex items-center justify-between">
+          <span style={{ color: 'var(--oc-muted)' }}>Text / Highlight / Outline</span>
+          <div className="flex items-center gap-1.5">
+            {(
+              [
+                { key: 'primary_color', val: style.primary_color, title: 'Primary Text' },
+                { key: 'highlight_color', val: style.highlight_color, title: 'Active Word' },
+                { key: 'outline_color', val: style.outline_color, title: 'Outline' },
+              ] as const
+            ).map((item) => (
+              <label
+                key={item.key}
+                style={{ borderColor: 'var(--oc-border-strong)', backgroundColor: item.val }}
+                className="relative w-7 h-6 rounded border cursor-pointer overflow-hidden"
+                title={item.title}
+              >
+                <input
+                  type="color"
+                  value={item.val}
+                  onChange={(e) => onChangeStyle({ [item.key]: e.target.value })}
+                  className="opacity-0 absolute inset-0 cursor-pointer"
+                />
+              </label>
+            ))}
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
-          <div>
-            <label
-              style={{ color: 'var(--oc-muted)' }}
-              className="block text-[10px] font-mono uppercase mb-1"
-            >
-              Size ({style.font_size}px)
-            </label>
-            <input
-              type="range"
-              min={26}
-              max={96}
-              value={style.font_size}
-              onChange={(e) => onChangeStyle({ font_size: Number(e.target.value) })}
-              className="w-full accent-sky-500"
-            />
-          </div>
-
-          <div>
-            <label
-              style={{ color: 'var(--oc-muted)' }}
-              className="block text-[10px] font-mono uppercase mb-1"
-            >
-              Position
-            </label>
-            <select
-              value={style.position}
-              onChange={(e) => onChangeStyle({ position: e.target.value as SubtitlePosition })}
-              className="w-full h-7 px-2 rounded text-[11px] font-mono oc-input"
-            >
-              <option value="bottom">Bottom</option>
-              <option value="middle">Center</option>
-              <option value="top">Top</option>
-            </select>
+        <div className="flex items-center justify-between gap-3">
+          <span style={{ color: 'var(--oc-muted)' }}>Position</span>
+          <div className="oc-segmented">
+            {(['bottom', 'middle', 'top'] as SubtitlePosition[]).map((pos) => (
+              <button
+                key={pos}
+                type="button"
+                data-active={style.position === pos}
+                onClick={() => onChangeStyle({ position: pos })}
+                className="oc-segmented-item h-6 px-2.5 capitalize"
+              >
+                {pos}
+              </button>
+            ))}
           </div>
         </div>
 
-        <div className="flex flex-col gap-1.5 pt-1">
-          <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={style.word_highlight}
-              onChange={(e) => onChangeStyle({ word_highlight: e.target.checked })}
-              className="w-3.5 h-3.5 rounded accent-sky-500"
-            />
-            <span className="text-[11px]">Animated active-word highlight</span>
-          </label>
+        <div className="space-y-1">
+          <div className="flex justify-between">
+            <span style={{ color: 'var(--oc-muted)' }}>Font Size</span>
+            <span className="font-mono">{style.font_size}px</span>
+          </div>
+          <input
+            type="range"
+            min={26}
+            max={96}
+            value={style.font_size}
+            onChange={(e) => onChangeStyle({ font_size: Number(e.target.value) })}
+            className="w-full"
+          />
+        </div>
 
-          <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={style.uppercase}
-              onChange={(e) => onChangeStyle({ uppercase: e.target.checked })}
-              className="w-3.5 h-3.5 rounded accent-sky-500"
-            />
-            <span className="text-[11px]">Force UPPERCASE text</span>
-          </label>
-
-          <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={burnSubtitles}
-              onChange={(e) => onChangeBurnSubtitles(e.target.checked)}
-              className="w-3.5 h-3.5 rounded accent-sky-500"
-            />
-            <span className="text-[11px]">Burn .ass captions into MP4 export</span>
-          </label>
+        <div className="space-y-2 pt-0.5">
+          <Switch
+            checked={style.word_highlight}
+            onChange={(v) => onChangeStyle({ word_highlight: v })}
+            label="Active-word highlight"
+          />
+          <Switch
+            checked={style.uppercase}
+            onChange={(v) => onChangeStyle({ uppercase: v })}
+            label="Uppercase captions"
+          />
+          <Switch
+            checked={burnSubtitles}
+            onChange={onChangeBurnSubtitles}
+            label="Burn into exported video"
+          />
         </div>
       </div>
 
-      {/* 3. Editable Subtitle Cue List */}
-      <div style={{ borderTop: '1px solid var(--oc-border)' }} className="pt-3 space-y-2">
+      {/* 3. Editable Cue List */}
+      <div style={{ borderTop: '1px solid var(--oc-border)' }} className="pt-3.5 space-y-2">
         <div className="flex items-center justify-between">
-          <span
-            style={{ color: 'var(--oc-muted)' }}
-            className="text-[10px] font-mono uppercase tracking-[0.1em]"
-          >
+          <span style={{ color: 'var(--oc-muted)' }} className="font-medium">
             Cues ({subtitles.length})
           </span>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
             {subtitles.length > 0 && (
               <>
                 <button
                   type="button"
                   onClick={() => handleExportSubFile('srt')}
-                  className="h-6 px-1.5 rounded text-[10px] font-mono oc-btn-secondary"
-                  title="Save standalone .SRT file"
+                  className="h-6 px-2 rounded text-[10.5px] font-mono oc-btn-secondary"
                 >
-                  .SRT
+                  SRT
                 </button>
                 <button
                   type="button"
                   onClick={() => handleExportSubFile('ass')}
-                  className="h-6 px-1.5 rounded text-[10px] font-mono oc-btn-secondary"
-                  title="Save standalone .ASS file"
+                  className="h-6 px-2 rounded text-[10.5px] font-mono oc-btn-secondary"
                 >
-                  .ASS
+                  ASS
                 </button>
               </>
             )}
             <button
               type="button"
               onClick={handleAddManualCue}
-              className="h-6 px-2 rounded text-[10px] font-medium oc-btn-secondary"
+              className="h-6 px-2 rounded text-[11px] font-medium oc-btn-secondary"
             >
               + Cue
             </button>
@@ -571,8 +488,7 @@ export const SubtitlesPanel: React.FC<SubtitlesPanelProps> = ({
               <button
                 type="button"
                 onClick={() => onChangeSubtitles([])}
-                style={{ color: 'var(--oc-subtle)' }}
-                className="text-[10px] hover:text-rose-400"
+                className="h-6 px-1.5 rounded text-[11px] oc-btn-ghost hover:text-rose-400"
               >
                 Clear
               </button>
@@ -581,33 +497,33 @@ export const SubtitlesPanel: React.FC<SubtitlesPanelProps> = ({
         </div>
 
         {exportedPath && (
-          <div className="oc-card rounded p-2 flex items-center justify-between gap-2 text-[10px] font-mono">
-            <span className="truncate text-emerald-400">Saved subtitle file</span>
+          <div className="oc-card rounded-md px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+            <span className="truncate text-emerald-400">Subtitle file exported</span>
             <button
               type="button"
               onClick={() => api.revealPath(exportedPath)}
-              className="px-2 py-0.5 rounded oc-btn-secondary shrink-0"
+              className="px-2 py-0.5 rounded oc-btn-secondary shrink-0 text-[10.5px]"
             >
-              Reveal
+              Show
             </button>
           </div>
         )}
 
         {subtitles.length === 0 ? (
-          <div style={{ color: 'var(--oc-muted)' }} className="py-3 text-[11px]">
-            No subtitle cues yet. Click Generate Subtitles or add a manual cue.
-          </div>
+          <p style={{ color: 'var(--oc-muted)' }} className="py-2">
+            No cues yet. Generate captions above or insert a manual cue.
+          </p>
         ) : (
-          <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
+          <div className="space-y-1.5 max-h-60 overflow-y-auto pr-0.5">
             {subtitles.map((cue) => {
               const isActive = playhead >= cue.start && playhead <= cue.end;
               return (
                 <div
                   key={cue.id}
                   style={{
-                    borderColor: isActive ? '#38bdf8' : 'var(--oc-border)',
+                    borderColor: isActive ? 'var(--oc-accent)' : 'var(--oc-border)',
                   }}
-                  className="oc-card rounded p-2 space-y-1.5"
+                  className="oc-card rounded-md p-2 space-y-1.5"
                 >
                   <div className="flex items-center justify-between gap-1.5">
                     <div className="flex items-center gap-1">
@@ -621,11 +537,9 @@ export const SubtitlesPanel: React.FC<SubtitlesPanelProps> = ({
                             start: Math.max(0, Number(e.target.value) || 0),
                           })
                         }
-                        className="w-16 h-6 px-1.5 rounded text-[10px] font-mono oc-input tabular-nums"
+                        className="w-14 h-6 px-1.5 rounded text-[10.5px] font-mono oc-input tabular-nums"
                       />
-                      <span style={{ color: 'var(--oc-subtle)' }} className="text-[10px]">
-                        -
-                      </span>
+                      <span style={{ color: 'var(--oc-subtle)' }}>–</span>
                       <input
                         type="number"
                         min={cue.start + 0.1}
@@ -636,26 +550,25 @@ export const SubtitlesPanel: React.FC<SubtitlesPanelProps> = ({
                             end: Math.max(cue.start + 0.1, Number(e.target.value) || cue.end),
                           })
                         }
-                        className="w-16 h-6 px-1.5 rounded text-[10px] font-mono oc-input tabular-nums"
+                        className="w-14 h-6 px-1.5 rounded text-[10.5px] font-mono oc-input tabular-nums"
                       />
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => onSeek(cue.start)}
                         style={{ color: 'var(--oc-muted)' }}
-                        className="text-[10px] font-mono hover:underline"
+                        className="text-[10.5px] font-mono hover:underline"
                       >
                         {formatTimecode(cue.start)}
                       </button>
                       <button
                         type="button"
                         onClick={() => handleDeleteCue(cue.id)}
-                        style={{ color: 'var(--oc-subtle)' }}
-                        className="text-[10px] hover:text-rose-400"
+                        className="text-[11px] oc-btn-ghost px-1 rounded hover:text-rose-400"
                       >
-                        Del
+                        ×
                       </button>
                     </div>
                   </div>
