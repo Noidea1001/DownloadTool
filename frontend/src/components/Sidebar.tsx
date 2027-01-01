@@ -5,7 +5,9 @@ interface SidebarProps {
   activeTab: WorkspaceTab;
   onTabChange: (tab: WorkspaceTab) => void;
   activeDownloadsCount: number;
+  activeToolkitCount: number;
   mediaBinCount: number;
+  djLoadedCount: number;
   systemStatus: SystemStatus | null;
   theme: UIThemeSettings;
 }
@@ -14,61 +16,81 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeTab,
   onTabChange,
   activeDownloadsCount,
+  activeToolkitCount,
   mediaBinCount,
+  djLoadedCount,
   systemStatus,
   theme,
 }) => {
-  const navItems: Array<{
+  const studioPlaces: Array<{
     id: WorkspaceTab;
     label: string;
-    badge?: number;
-    group: 'workspace' | 'system';
+    badge?: number | string;
+  }> = [
+    {
+      id: 'editor',
+      label: 'Editor Place',
+      badge: mediaBinCount > 0 ? mediaBinCount : undefined,
+    },
+    {
+      id: 'dj',
+      label: 'DJ Place',
+      badge: djLoadedCount > 0 ? `${djLoadedCount}/2` : 'A·B',
+    },
+    {
+      id: 'capture',
+      label: 'Capture Place',
+      badge: 'REC',
+    },
+  ];
+
+  const utilityItems: Array<{
+    id: WorkspaceTab;
+    label: string;
+    badge?: number | string;
   }> = [
     {
       id: 'downloader',
       label: 'Downloader',
       badge: activeDownloadsCount > 0 ? activeDownloadsCount : undefined,
-      group: 'workspace',
     },
     {
-      id: 'editor',
-      label: 'Media Studio',
-      badge: mediaBinCount > 0 ? mediaBinCount : undefined,
-      group: 'workspace',
-    },
-    {
-      id: 'settings',
-      label: 'Settings',
-      group: 'system',
+      id: 'toolbox',
+      label: 'Media Toolkit',
+      badge: activeToolkitCount > 0 ? activeToolkitCount : '10',
     },
   ];
 
-  const renderItem = (item: (typeof navItems)[number]) => {
-    const isActive = activeTab === item.id;
+  const renderNavButton = (id: WorkspaceTab, label: string, badge?: number | string) => {
+    const isActive = activeTab === id;
     return (
       <button
-        key={item.id}
+        key={id}
         type="button"
-        onClick={() => onTabChange(item.id)}
+        onClick={() => onTabChange(id)}
         style={{
           backgroundColor: isActive ? 'var(--oc-sidebar-active)' : 'transparent',
           color: isActive ? 'var(--oc-sidebar-text)' : 'var(--oc-sidebar-muted)',
         }}
-        className="relative w-full h-9 px-3 rounded-md flex items-center justify-between text-xs font-medium transition-colors hover:opacity-95 text-left"
+        className="relative w-full h-8 px-3 rounded-md flex items-center justify-between text-[12.5px] font-medium transition-colors text-left hover:opacity-95"
       >
         {isActive && (
-          <span className="absolute left-0 top-1.5 bottom-1.5 w-[2px] rounded-r bg-sky-400" />
+          <span
+            style={{ backgroundColor: 'var(--oc-accent)' }}
+            className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-r"
+          />
         )}
-        <span>{item.label}</span>
-        {item.badge !== undefined && (
+        <span>{label}</span>
+        {badge !== undefined && (
           <span
             style={{
+              backgroundColor: 'var(--oc-sidebar-hover)',
               border: '1px solid var(--oc-sidebar-border)',
-              color: 'var(--oc-sidebar-text)',
+              color: 'var(--oc-sidebar-muted)',
             }}
             className="px-1.5 py-0.2 rounded text-[10px] font-mono tabular-nums"
           >
-            {item.badge}
+            {badge}
           </span>
         )}
       </button>
@@ -82,87 +104,88 @@ export const Sidebar: React.FC<SidebarProps> = ({
         color: 'var(--oc-sidebar-text)',
         borderRight: '1px solid var(--oc-sidebar-border)',
       }}
-      className="w-52 shrink-0 flex flex-col justify-between select-none"
+      className="w-[200px] shrink-0 flex flex-col justify-between select-none"
     >
-      {/* Navigation Rail */}
-      <div className="p-3 space-y-5">
+      {/* Top Navigation Sections */}
+      <div className="p-2.5 space-y-5">
         <div>
           <div
             style={{ color: 'var(--oc-sidebar-subtle)' }}
-            className="px-3 mb-1.5 text-[10px] font-mono uppercase tracking-[0.12em]"
+            className="px-3 mb-1.5 text-[11px] font-medium"
           >
-            Workspace
+            Studios
           </div>
           <div className="space-y-0.5">
-            {navItems.filter((i) => i.group === 'workspace').map(renderItem)}
+            {studioPlaces.map((item) => renderNavButton(item.id, item.label, item.badge))}
           </div>
         </div>
 
         <div>
           <div
             style={{ color: 'var(--oc-sidebar-subtle)' }}
-            className="px-3 mb-1.5 text-[10px] font-mono uppercase tracking-[0.12em]"
+            className="px-3 mb-1.5 text-[11px] font-medium"
           >
-            Configuration
+            Media & Tools
           </div>
           <div className="space-y-0.5">
-            {navItems.filter((i) => i.group === 'system').map(renderItem)}
+            {utilityItems.map((item) => renderNavButton(item.id, item.label, item.badge))}
           </div>
+        </div>
+
+        <div>
+          <div
+            style={{ color: 'var(--oc-sidebar-subtle)' }}
+            className="px-3 mb-1.5 text-[11px] font-medium"
+          >
+            System
+          </div>
+          <div className="space-y-0.5">{renderNavButton('settings', 'Preferences')}</div>
         </div>
       </div>
 
-      {/* Bottom Workstation Footer: Active Theme Swatches & Version Spec */}
+      {/* Bottom Palette & Build Footer */}
       <div
         style={{ borderTop: '1px solid var(--oc-sidebar-border)' }}
-        className="p-3 space-y-2.5"
+        className="p-2.5 space-y-2"
       >
         <button
           type="button"
           onClick={() => onTabChange('settings')}
-          style={{ border: '1px solid var(--oc-sidebar-border)' }}
-          className="w-full px-2.5 py-2 rounded-md flex items-center justify-between text-left hover:opacity-90 transition-opacity"
-          title="Customize Background, Navbar, and Sidebar colors"
+          style={{
+            backgroundColor: 'var(--oc-sidebar-hover)',
+            border: '1px solid var(--oc-sidebar-border)',
+          }}
+          className="w-full px-2.5 py-2 rounded-md flex items-center justify-between text-left transition-opacity hover:opacity-90"
+          title="Customize Background, Navbar, Sidebar, and Accent colors"
         >
           <span
             style={{ color: 'var(--oc-sidebar-muted)' }}
-            className="text-[11px] font-medium"
+            className="text-[11.5px] font-medium"
           >
-            Theme Colors
+            Appearance
           </span>
           <span className="flex items-center gap-1">
-            <span
-              style={{
-                backgroundColor: theme.bgColor,
-                border: '1px solid var(--oc-sidebar-border)',
-              }}
-              className="w-3 h-3 rounded-sm"
-              title={`Background: ${theme.bgColor}`}
-            />
-            <span
-              style={{
-                backgroundColor: theme.navbarColor,
-                border: '1px solid var(--oc-sidebar-border)',
-              }}
-              className="w-3 h-3 rounded-sm"
-              title={`Navbar: ${theme.navbarColor}`}
-            />
-            <span
-              style={{
-                backgroundColor: theme.sidebarColor,
-                border: '1px solid var(--oc-sidebar-border)',
-              }}
-              className="w-3 h-3 rounded-sm"
-              title={`Sidebar: ${theme.sidebarColor}`}
-            />
+            {[theme.bgColor, theme.navbarColor, theme.sidebarColor, theme.accentColor].map(
+              (hex, idx) => (
+                <span
+                  key={idx}
+                  style={{
+                    backgroundColor: hex,
+                    border: '1px solid var(--oc-sidebar-border)',
+                  }}
+                  className="w-2.5 h-2.5 rounded-full"
+                />
+              )
+            )}
           </span>
         </button>
 
         <div
           style={{ color: 'var(--oc-sidebar-subtle)' }}
-          className="px-1 flex items-center justify-between text-[10px] font-mono"
+          className="px-1.5 flex items-center justify-between text-[10px] font-mono"
         >
-          <span>LOCAL MODE</span>
-          <span>{systemStatus ? `yt-dlp ${systemStatus.ytdlp_version}` : 'v0.1.0'}</span>
+          <span>Local Studio</span>
+          <span>{systemStatus ? `v${systemStatus.version}` : 'v3.0.0'}</span>
         </div>
       </div>
     </aside>
