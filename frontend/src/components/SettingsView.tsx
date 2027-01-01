@@ -13,11 +13,14 @@ interface SettingsViewProps {
   onChangeDefaultOutputDir: (dir: string) => void;
 }
 
+const ACCENT_SWATCHES = ['#3b82f6', '#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ec4899'];
+
 interface ColorControlRowProps {
   label: string;
   description: string;
   value: string;
   defaultValue: string;
+  quickSwatches?: string[];
   onChange: (hex: string) => void;
 }
 
@@ -26,6 +29,7 @@ const ColorControlRow: React.FC<ColorControlRowProps> = ({
   description,
   value,
   defaultValue,
+  quickSwatches,
   onChange,
 }) => {
   const [draft, setDraft] = useState(value);
@@ -45,19 +49,42 @@ const ColorControlRow: React.FC<ColorControlRowProps> = ({
   return (
     <div
       style={{ borderBottom: '1px solid var(--oc-border)' }}
-      className="py-4 first:pt-0 last:border-b-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+      className="py-3.5 first:pt-0 last:border-b-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
     >
       <div>
-        <div className="text-xs font-semibold">{label}</div>
+        <div className="text-[13px] font-medium">{label}</div>
         <div style={{ color: 'var(--oc-muted)' }} className="text-xs mt-0.5">
           {description}
         </div>
       </div>
 
-      <div className="flex items-center gap-2.5 shrink-0">
-        <label className="relative w-9 h-8 rounded border cursor-pointer overflow-hidden shrink-0"
+      <div className="flex items-center gap-2 shrink-0">
+        {quickSwatches && (
+          <div className="hidden md:flex items-center gap-1.5 mr-1.5">
+            {quickSwatches.map((sw) => (
+              <button
+                key={sw}
+                type="button"
+                onClick={() => onChange(sw)}
+                style={{
+                  backgroundColor: sw,
+                  outline:
+                    value.toLowerCase() === sw.toLowerCase()
+                      ? '2px solid var(--oc-text)'
+                      : 'none',
+                  outlineOffset: '1px',
+                }}
+                className="w-4 h-4 rounded-full transition-transform hover:scale-110"
+                title={sw}
+              />
+            ))}
+          </div>
+        )}
+
+        <label
+          className="relative w-8 h-7 rounded-md border cursor-pointer overflow-hidden shrink-0"
           style={{ borderColor: 'var(--oc-border-strong)', backgroundColor: value }}
-          title={`Pick ${label}`}
+          title={`Choose ${label}`}
         >
           <input
             type="color"
@@ -74,16 +101,16 @@ const ColorControlRow: React.FC<ColorControlRowProps> = ({
           onChange={(e) => handleTextCommit(e.target.value)}
           onBlur={() => setDraft(value)}
           spellCheck={false}
-          className="w-24 h-8 px-2.5 rounded text-xs font-mono uppercase oc-input"
+          className="w-[88px] h-7 px-2.5 rounded-md text-xs font-mono uppercase oc-input"
         />
 
         <button
           type="button"
           disabled={value.toLowerCase() === defaultValue.toLowerCase()}
           onClick={() => onChange(defaultValue)}
-          className="h-8 px-2.5 rounded text-[11px] font-medium oc-btn-secondary disabled:opacity-35"
+          className="h-7 px-2.5 rounded-md text-[11px] font-medium oc-btn-secondary disabled:opacity-30"
         >
-          Default
+          Reset
         </button>
       </div>
     </div>
@@ -109,45 +136,46 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   return (
-    <div className="h-full overflow-y-auto p-6">
-      <div className="max-w-4xl mx-auto space-y-6">
-        {/* Page Header */}
-        <div className="flex items-end justify-between pb-4" style={{ borderBottom: '1px solid var(--oc-border)' }}>
+    <div className="h-full overflow-y-auto px-8 py-7">
+      <div className="max-w-3xl mx-auto space-y-7">
+        {/* Header */}
+        <div
+          className="flex items-end justify-between pb-4"
+          style={{ borderBottom: '1px solid var(--oc-border)' }}
+        >
           <div>
-            <h1 className="text-base font-semibold tracking-tight">Appearance & Studio Settings</h1>
+            <h1 className="text-lg font-semibold tracking-tight">Preferences</h1>
             <p style={{ color: 'var(--oc-muted)' }} className="text-xs mt-1">
-              Customize workspace surface colors and inspect local media engine paths. Changes apply immediately.
+              Personalize interface surfaces, accent highlights, and default workspace paths.
             </p>
           </div>
 
           <button
             type="button"
             onClick={onResetTheme}
-            className="h-8 px-3 rounded text-xs font-medium oc-btn-secondary"
+            className="h-8 px-3 rounded-md text-xs font-medium oc-btn-secondary"
           >
-            Reset All Colors
+            Restore Defaults
           </button>
         </div>
 
-        {/* Custom Surface Color Controls */}
-        <section className="oc-panel rounded-lg p-5">
-          <div className="mb-4">
-            <h2 className="text-xs font-mono uppercase tracking-[0.1em]" style={{ color: 'var(--oc-muted)' }}>
-              Custom Interface Colors
-            </h2>
-          </div>
+        {/* 1. Surface & Accent Color Controls */}
+        <section className="space-y-2.5">
+          <h2 className="text-xs font-semibold" style={{ color: 'var(--oc-muted)' }}>
+            Surface & Accent Colors
+          </h2>
 
-          <div>
+          <div className="oc-panel rounded-lg px-5 py-4">
             <ColorControlRow
               label="Background Color"
-              description="Primary workspace canvas and editor surface tone"
+              description="Main workspace canvas, timeline tracks, and editor base tone"
               value={theme.bgColor}
               defaultValue={DEFAULT_THEME.bgColor}
               onChange={(hex) => onUpdateColor('bgColor', hex)}
             />
             <ColorControlRow
               label="Navbar Color"
-              description="Top application header and Windows titlebar caption overlay"
+              description="Top header bar and native Windows titlebar overlay"
               value={theme.navbarColor}
               defaultValue={DEFAULT_THEME.navbarColor}
               onChange={(hex) => onUpdateColor('navbarColor', hex)}
@@ -159,23 +187,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               defaultValue={DEFAULT_THEME.sidebarColor}
               onChange={(hex) => onUpdateColor('sidebarColor', hex)}
             />
+            <ColorControlRow
+              label="Accent Color"
+              description="Primary action buttons, active switches, and selection focus"
+              value={theme.accentColor}
+              defaultValue={DEFAULT_THEME.accentColor}
+              quickSwatches={ACCENT_SWATCHES}
+              onChange={(hex) => onUpdateColor('accentColor', hex)}
+            />
           </div>
         </section>
 
-        {/* Curated Workstation Color Presets */}
-        <section className="oc-panel rounded-lg p-5">
-          <div className="mb-4">
-            <h2 className="text-xs font-mono uppercase tracking-[0.1em]" style={{ color: 'var(--oc-muted)' }}>
-              Workstation Presets
-            </h2>
-          </div>
+        {/* 2. Curated Studio Themes */}
+        <section className="space-y-2.5">
+          <h2 className="text-xs font-semibold" style={{ color: 'var(--oc-muted)' }}>
+            Theme Presets
+          </h2>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {THEME_PRESETS.map((preset) => {
               const isCurrent =
                 theme.bgColor === preset.colors.bgColor &&
                 theme.navbarColor === preset.colors.navbarColor &&
-                theme.sidebarColor === preset.colors.sidebarColor;
+                theme.sidebarColor === preset.colors.sidebarColor &&
+                theme.accentColor === preset.colors.accentColor;
 
               return (
                 <button
@@ -183,39 +218,51 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   type="button"
                   onClick={() => onApplyPreset(preset.colors)}
                   style={{
-                    borderColor: isCurrent ? '#38bdf8' : 'var(--oc-border)',
-                    backgroundColor: 'var(--oc-elevated)',
+                    borderColor: isCurrent ? 'var(--oc-accent)' : 'var(--oc-border)',
+                    backgroundColor: 'var(--oc-surface)',
                   }}
-                  className="p-3 rounded-md border text-left transition-colors hover:opacity-95"
+                  className="p-3 rounded-lg border text-left transition-all hover:opacity-95"
                 >
-                  {/* Mini Architectural Zone Preview */}
                   <div
                     style={{
                       borderColor: 'var(--oc-border-strong)',
                       backgroundColor: preset.colors.bgColor,
                     }}
-                    className="h-14 w-full rounded border overflow-hidden flex flex-col mb-2.5"
+                    className="h-14 w-full rounded-md border overflow-hidden flex flex-col mb-2.5"
                   >
                     <div
                       style={{
                         backgroundColor: preset.colors.navbarColor,
-                        borderBottom: '1px solid rgba(128,128,128,0.2)',
+                        borderBottom: '1px solid rgba(128,128,128,0.16)',
                       }}
-                      className="h-3.5 w-full"
-                    />
+                      className="h-3.5 w-full px-2 flex items-center gap-1"
+                    >
+                      <span
+                        style={{ backgroundColor: preset.colors.accentColor }}
+                        className="w-1.5 h-1.5 rounded-[1px]"
+                      />
+                    </div>
                     <div className="flex-1 flex">
                       <div
                         style={{
                           backgroundColor: preset.colors.sidebarColor,
-                          borderRight: '1px solid rgba(128,128,128,0.2)',
+                          borderRight: '1px solid rgba(128,128,128,0.16)',
                         }}
-                        className="w-8 h-full"
-                      />
+                        className="w-8 h-full p-1"
+                      >
+                        <div
+                          style={{ backgroundColor: preset.colors.accentColor }}
+                          className="h-1 w-full rounded-full opacity-80"
+                        />
+                      </div>
                       <div className="flex-1 p-1.5 flex items-end justify-end">
-                        <span className="text-[9px] font-mono opacity-60" style={{
-                          color: preset.id === 'daylight-paper' ? '#111827' : '#e2e8f0'
-                        }}>
-                          {preset.colors.bgColor.toUpperCase()}
+                        <span
+                          className="text-[9px] font-mono opacity-55"
+                          style={{
+                            color: preset.id === 'daylight-paper' ? '#0f172a' : '#e2e8f0',
+                          }}
+                        >
+                          {preset.colors.bgColor}
                         </span>
                       </div>
                     </div>
@@ -224,10 +271,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold">{preset.name}</span>
                     {isCurrent && (
-                      <span className="text-[10px] font-mono text-sky-400 uppercase">Active</span>
+                      <span
+                        style={{ color: 'var(--oc-accent)' }}
+                        className="text-[10px] font-medium"
+                      >
+                        Active
+                      </span>
                     )}
                   </div>
-                  <p style={{ color: 'var(--oc-muted)' }} className="text-[11px] mt-0.5 line-clamp-1">
+                  <p
+                    style={{ color: 'var(--oc-muted)' }}
+                    className="text-[11px] mt-0.5 line-clamp-1"
+                  >
                     {preset.description}
                   </p>
                 </button>
@@ -236,74 +291,73 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </section>
 
-        {/* Storage & Local Engine Configuration */}
-        <section className="oc-panel rounded-lg p-5 space-y-4">
-          <h2 className="text-xs font-mono uppercase tracking-[0.1em]" style={{ color: 'var(--oc-muted)' }}>
-            Storage & Local Media Engine
+        {/* 3. Storage & Local Runtime */}
+        <section className="space-y-2.5">
+          <h2 className="text-xs font-semibold" style={{ color: 'var(--oc-muted)' }}>
+            Storage & Local Media Runtime
           </h2>
 
-          <div>
-            <label className="block text-xs font-medium mb-1.5">Default Download Location</label>
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                value={defaultOutputDir}
-                onChange={(e) => onChangeDefaultOutputDir(e.target.value)}
-                className="flex-1 h-8 px-3 rounded text-xs font-mono oc-input"
-              />
-              {window.omnicutDesktop?.isElectron && (
-                <button
-                  type="button"
-                  onClick={handleBrowseFolder}
-                  className="h-8 px-3 rounded text-xs font-medium oc-btn-secondary"
-                >
-                  Browse
-                </button>
-              )}
-              {defaultOutputDir && (
-                <button
-                  type="button"
-                  onClick={() => api.revealPath(defaultOutputDir)}
-                  className="h-8 px-3 rounded text-xs font-medium oc-btn-secondary"
-                >
-                  Open Folder
-                </button>
-              )}
+          <div className="oc-panel rounded-lg p-5 space-y-4">
+            <div>
+              <label className="block text-xs font-medium mb-1.5">Default Download Folder</label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={defaultOutputDir}
+                  onChange={(e) => onChangeDefaultOutputDir(e.target.value)}
+                  className="flex-1 h-8 px-3 rounded-md text-xs font-mono oc-input"
+                />
+                {window.omnicutDesktop?.isElectron && (
+                  <button
+                    type="button"
+                    onClick={handleBrowseFolder}
+                    className="h-8 px-3 rounded-md text-xs font-medium oc-btn-secondary"
+                  >
+                    Browse
+                  </button>
+                )}
+                {defaultOutputDir && (
+                  <button
+                    type="button"
+                    onClick={() => api.revealPath(defaultOutputDir)}
+                    className="h-8 px-3 rounded-md text-xs font-medium oc-btn-secondary"
+                  >
+                    Open
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
 
-          {systemStatus && (
-            <div
-              style={{ borderTop: '1px solid var(--oc-border)' }}
-              className="pt-4 grid grid-cols-1 sm:grid-cols-2 gap-y-2.5 gap-x-6 text-xs"
-            >
-              <div className="flex items-center justify-between">
-                <span style={{ color: 'var(--oc-muted)' }}>Video Encoder</span>
-                <span className="font-mono">
-                  {systemStatus.nvenc_available ? 'h264_nvenc (Hardware GPU)' : 'libx264 (CPU)'}
-                </span>
+            {systemStatus && (
+              <div
+                style={{ borderTop: '1px solid var(--oc-border)' }}
+                className="pt-4 grid grid-cols-1 sm:grid-cols-2 gap-y-2.5 gap-x-8 text-xs"
+              >
+                <div className="flex items-center justify-between">
+                  <span style={{ color: 'var(--oc-muted)' }}>Hardware Video Encoder</span>
+                  <span className="font-mono">
+                    {systemStatus.nvenc_available ? 'NVIDIA NVENC (GPU)' : 'libx264 (CPU)'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span style={{ color: 'var(--oc-muted)' }}>Stream Engine</span>
+                  <span className="font-mono">yt-dlp {systemStatus.ytdlp_version}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span style={{ color: 'var(--oc-muted)' }}>Speech Transcription</span>
+                  <span className="font-mono">
+                    {systemStatus.whisper_available ? 'faster-whisper Ready' : 'Not Installed'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span style={{ color: 'var(--oc-muted)' }}>Stem Separation</span>
+                  <span className="font-mono">
+                    {systemStatus.demucs_available ? 'Demucs Ready' : 'Not Installed'}
+                  </span>
+                </div>
               </div>
-              <div className="flex items-center justify-between">
-                <span style={{ color: 'var(--oc-muted)' }}>Downloader Core</span>
-                <span className="font-mono">yt-dlp {systemStatus.ytdlp_version}</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span style={{ color: 'var(--oc-muted)' }}>FFmpeg Binary</span>
-                <span className="font-mono">
-                  {systemStatus.ffmpeg_available ? 'Verified Local' : 'Not Detected'}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span style={{ color: 'var(--oc-muted)' }}>Workspace Path</span>
-                <span
-                  className="font-mono truncate max-w-[220px]"
-                  title={systemStatus.workspace_dir}
-                >
-                  {systemStatus.workspace_dir}
-                </span>
-              </div>
-            </div>
-          )}
+            )}
+          </div>
         </section>
       </div>
     </div>
