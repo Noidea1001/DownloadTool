@@ -6,26 +6,31 @@ import type {
   ExportTask,
   FramingMode,
   MediaAsset,
+  MotionPresetId,
   ProjectState,
   ProjectSummary,
   SubtitleCue,
   SubtitleStyle,
   SystemStatus,
   TimelineClip,
+  TimelineMarker,
   TitleOverlay,
   TrackKind,
   TranscribeTask,
+  TransitionType,
   VisualFilterId,
 } from '../types';
 import { formatBytes, formatDuration, formatTimecode } from '../utils/formatters';
 import { ExportModal } from './ExportModal';
 import { computeClipPreviewStyles, FiltersPanel } from './FiltersPanel';
 import { DEFAULT_SUBTITLE_STYLE, SubtitlesPanel } from './SubtitlesPanel';
+import { Switch } from './Switch';
 import { getClipTimelineDuration, TimelinePanel } from './TimelinePanel';
 import { TitlesPanel } from './TitlesPanel';
 import { VoiceAudioPanel } from './VoiceAudioPanel';
 
 type RightStudioTab = 'inspector' | 'filters' | 'titles' | 'audio' | 'captions';
+type MonitorGuideMode = 'off' | 'grid' | 'safe';
 
 interface EditorStudioProps {
   mediaAssets: MediaAsset[];
@@ -40,12 +45,36 @@ interface EditorStudioProps {
   onTranscribeTaskUpsert: (task: TranscribeTask) => void;
   audioSepTasks: AudioSeparateTask[];
   onAudioSepTaskUpsert: (task: AudioSeparateTask) => void;
+  onSendToDjDeck?: (assetId: string) => void;
+  onOpenDjPlace?: () => void;
 }
 
 function makeId(prefix = 'c'): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+const AUTOSAVE_STORAGE_KEY = 'omnicut.autosave.project.v2';
+
+function loadInitialProjectState(): ProjectState {
+  try {
+    const raw = localStorage.getItem(AUTOSAVE_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as ProjectState;
+      if (parsed && parsed.id && Array.isArray(parsed.clips)) {
+        return {
+          ...createBlankProject(),
+          ...parsed,
+          titles: parsed.titles || [],
+          subtitles: parsed.subtitles || [],
+          markers: parsed.markers || [],
+        };
+      }
+    }
+  } catch {
+    // ignore corrupt draft
+  }
+  return createBlankProject();
+}
 function hexToRgba(hex: string, opacity: number): string {
   const clean = hex.replace('#', '');
   if (clean.length !== 6) return `rgba(0,0,0,${opacity})`;
@@ -65,9 +94,13 @@ function createBlankProject(): ProjectState {
     clips: [],
     titles: [],
     subtitles: [],
+    markers: [],
     subtitle_style: { ...DEFAULT_SUBTITLE_STYLE },
     burn_subtitles: true,
     normalize_loudness: false,
+    auto_duck_music: false,
+    in_point_sec: null,
+    out_point_sec: null,
     updated_at: 0,
   };
 }
@@ -85,8 +118,10 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
   onTranscribeTaskUpsert,
   audioSepTasks,
   onAudioSepTaskUpsert,
+  onSendToDjDeck,
+  onOpenDjPlace,
 }) => {
-  const [project, setProjectRaw] = useState<ProjectState>(createBlankProject);
+  const [project, setProjectRaw] = useState<ProjectState>(loadInitialProjectState);
   const [undoStack, setUndoStack] = useState<ProjectState[]>([]);
   const [redoStack, setRedoStack] = useState<ProjectState[]>([]);
   const lastHistoryPushTsRef = useRef<number>(0);
@@ -138,10 +173,17 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
   const [savingProject, setSavingProject] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [rightTab, setRightTab] = useState<RightStudioTab>('inspector');
+  const [binFilterQuery, setBinFilterQuery] = useState<string>('');
+  const [guideMode, setGuideMode] = useState<MonitorGuideMode>('off');
+  const [showScopes, setShowScopes] = useState<boolean>(false);
+  const jsonImportRef = useRef<HTMLInputElement | null>(null);
+  const scopeCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
   const [selectedTitleId, setSelectedTitleId] = useState<string | null>(null);
   const [draggingMonitorTitleId, setDraggingMonitorTitleId] = useState<string | null>(null);
+  const [draggingPipClipId, setDraggingPipClipId] = useState<string | null>(null);
+  const [draggingBlurClipId, setDraggingBlurClipId] = useState<string | null>(null);
 
   const [playhead, setPlayhead] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -152,6 +194,11 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
 
   const [cuttingSilence, setCuttingSilence] = useState(false);
   const [silenceNotice, setSilenceNotice] = useState<string | null>(null);
+  const [detectingScenes, setDetectingScenes] = useState(false);
+  const [sceneNotice, setSceneNotice] = useState<string | null>(null);
+  const [detectingBeats, setDetectingBeats] = useState(false);
+  const [beatNotice, setBeatNotice] = useState<string | null>(null);
+  const [freezingFrame, setFreezingFrame] = useState(false);
   const [capturingSnap, setCapturingSnap] = useState(false);
   const [snapNotice, setSnapNotice] = useState<string | null>(null);
 
@@ -162,6 +209,7 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const programVideoRef = useRef<HTMLVideoElement | null>(null);
   const blurBgVideoRef = useRef<HTMLVideoElement | null>(null);
+  const pipVideoRef = useRef<HTMLVideoElement | null>(null);
   const audioElementsRef = useRef<Record<string, HTMLAudioElement>>({});
   const playheadRef = useRef<number>(0);
   playheadRef.current = playhead;
@@ -171,6 +219,14 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
     for (const a of mediaAssets) map[a.id] = a;
     return map;
   }, [mediaAssets]);
+
+  const filteredMediaAssets = useMemo(() => {
+    const q = binFilterQuery.trim().toLowerCase();
+    if (!q) return mediaAssets;
+    return mediaAssets.filter(
+      (a) => a.name.toLowerCase().includes(q) || a.media_type.toLowerCase().includes(q)
+    );
+  }, [binFilterQuery, mediaAssets]);
 
   const sequenceDuration = useMemo(() => {
     const maxClipEnd =
@@ -197,7 +253,7 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
   );
 
   const videoClipCount = useMemo(
-    () => project.clips.filter((c) => c.track === 'video').length,
+    () => project.clips.filter((c) => c.track === 'video' || c.track === 'overlay').length,
     [project.clips]
   );
 
@@ -241,6 +297,124 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
     refreshProjectsList();
   }, [refreshProjectsList]);
 
+  // Continuous Local Auto-Save Draft Protection
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(AUTOSAVE_STORAGE_KEY, JSON.stringify(project));
+      } catch {
+        // ignore quota errors
+      }
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [project]);
+
+  const handleExportProjectJson = () => {
+    const blob = new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' });
+    const urlObj = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const safeName = (project.name || 'OmniCut_Project').replace(/[^a-zA-Z0-9_-]/g, '_');
+    a.href = urlObj;
+    a.download = `${safeName}.omnicut.json`;
+    a.click();
+    URL.revokeObjectURL(urlObj);
+  };
+
+  const handleImportProjectJson = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result)) as ProjectState;
+        if (parsed && Array.isArray(parsed.clips)) {
+          setIsPlaying(false);
+          setProjectRaw({
+            ...createBlankProject(),
+            ...parsed,
+            titles: parsed.titles || [],
+            subtitles: parsed.subtitles || [],
+            markers: parsed.markers || [],
+          });
+          setUndoStack([]);
+          setRedoStack([]);
+          setPlayhead(0);
+          setSaveNotice('Loaded JSON');
+          window.setTimeout(() => setSaveNotice(null), 2200);
+        }
+      } catch {
+        // ignore invalid file
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  // Live RGB & Luma Histogram Scope Sampler (Resolve-style reference scope)
+  useEffect(() => {
+    if (!showScopes) return;
+    const offscreen = document.createElement('canvas');
+    offscreen.width = 96;
+    offscreen.height = 54;
+    const offCtx = offscreen.getContext('2d', { willReadFrequently: true });
+
+    const sampleScope = () => {
+      const dst = scopeCanvasRef.current;
+      const vid = programVideoRef.current;
+      if (!dst || !offCtx) return;
+      const dCtx = dst.getContext('2d');
+      if (!dCtx) return;
+
+      dCtx.clearRect(0, 0, dst.width, dst.height);
+      dCtx.fillStyle = 'rgba(7, 9, 13, 0.84)';
+      dCtx.fillRect(0, 0, dst.width, dst.height);
+
+      if (!vid || vid.readyState < 2) return;
+      try {
+        offCtx.drawImage(vid, 0, 0, 96, 54);
+        const img = offCtx.getImageData(0, 0, 96, 54).data;
+        const bins = 48;
+        const histR = new Uint32Array(bins);
+        const histG = new Uint32Array(bins);
+        const histB = new Uint32Array(bins);
+
+        for (let i = 0; i < img.length; i += 4) {
+          histR[Math.min(bins - 1, (img[i] * bins) >> 8)] += 1;
+          histG[Math.min(bins - 1, (img[i + 1] * bins) >> 8)] += 1;
+          histB[Math.min(bins - 1, (img[i + 2] * bins) >> 8)] += 1;
+        }
+
+        let maxCount = 1;
+        for (let b = 0; b < bins; b++) {
+          maxCount = Math.max(maxCount, histR[b], histG[b], histB[b]);
+        }
+
+        const drawCurve = (arr: Uint32Array, stroke: string) => {
+          dCtx.strokeStyle = stroke;
+          dCtx.lineWidth = 1.3;
+          dCtx.beginPath();
+          for (let b = 0; b < bins; b++) {
+            const x = (b / (bins - 1)) * dst.width;
+            const y = dst.height - 3 - (arr[b] / maxCount) * (dst.height - 10);
+            if (b === 0) dCtx.moveTo(x, y);
+            else dCtx.lineTo(x, y);
+          }
+          dCtx.stroke();
+        };
+
+        drawCurve(histR, 'rgba(244, 63, 94, 0.88)');
+        drawCurve(histG, 'rgba(16, 185, 129, 0.88)');
+        drawCurve(histB, 'rgba(56, 189, 248, 0.92)');
+      } catch {
+        // ignore tainted frame
+      }
+    };
+
+    sampleScope();
+    const id = window.setInterval(sampleScope, 90);
+    return () => clearInterval(id);
+  }, [playhead, showScopes]);
+
   const activeVideoClip = useMemo(() => {
     const matches = project.clips.filter((c) => {
       if (c.track !== 'video') return false;
@@ -252,25 +426,102 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
 
   const activeVideoAsset = activeVideoClip ? assetsById[activeVideoClip.asset_id] ?? null : null;
 
+  const activeOverlayClip = useMemo(() => {
+    const matches = project.clips.filter((c) => {
+      if (c.track !== 'overlay') return false;
+      const end = c.timeline_start + getClipTimelineDuration(c);
+      return playhead >= c.timeline_start && playhead < end;
+    });
+    return matches.length > 0 ? matches[matches.length - 1] : null;
+  }, [playhead, project.clips]);
+
+  const activeOverlayAsset = activeOverlayClip
+    ? assetsById[activeOverlayClip.asset_id] ?? null
+    : null;
+
   const activeClipVisualStyles = useMemo(() => {
     if (!activeVideoClip) {
-      return { filterCss: 'none', opacity: 1, hasVignette: false, transformCss: 'none' };
+      return {
+        filterCss: 'none',
+        opacity: 1,
+        hasVignette: false,
+        transformCss: 'none',
+        flashWhiteAlpha: 0,
+      };
     }
     const elapsed = Math.max(0, playhead - activeVideoClip.timeline_start);
     const dur = getClipTimelineDuration(activeVideoClip);
     const base = computeClipPreviewStyles(activeVideoClip, elapsed, dur);
 
     const transforms: string[] = [];
+    const trType = activeVideoClip.transition_in || 'none';
+    const trDur = Math.min(activeVideoClip.transition_duration ?? 0.45, dur * 0.75);
+    let trOpacity = base.opacity;
+    let flashWhiteAlpha = 0;
+
+    if (trType !== 'none' && trDur > 0.04 && elapsed < trDur) {
+      const p = Math.max(0, Math.min(1, elapsed / trDur));
+      const inv = 1 - p;
+      if (trType === 'dissolve' || trType === 'dip_black') {
+        trOpacity *= p;
+      } else if (trType === 'slide_left') {
+        transforms.push(`translateX(${(inv * 100).toFixed(1)}%)`);
+      } else if (trType === 'slide_right') {
+        transforms.push(`translateX(-${(inv * 100).toFixed(1)}%)`);
+      } else if (trType === 'slide_up') {
+        transforms.push(`translateY(${(inv * 100).toFixed(1)}%)`);
+      } else if (trType === 'flash_white') {
+        flashWhiteAlpha = inv * 0.88;
+      }
+    }
+
     const z = activeVideoClip.zoom ?? 1;
     if (Math.abs(z - 1) > 0.01) transforms.push(`scale(${z.toFixed(2)})`);
+
+    // Live 60fps Ken Burns Motion Preset interpolation
+    const motion = activeVideoClip.motion_preset || 'none';
+    if (motion !== 'none' && dur > 0.1) {
+      const prog = Math.max(0, Math.min(1, elapsed / dur));
+      if (motion === 'zoom_in') {
+        transforms.push(`scale(${(1 + 0.16 * prog).toFixed(3)})`);
+      } else if (motion === 'zoom_out') {
+        transforms.push(`scale(${(1.16 - 0.16 * prog).toFixed(3)})`);
+      } else if (motion === 'pan_left') {
+        transforms.push(`scale(1.14) translateX(${(6.0 - 12.0 * prog).toFixed(2)}%)`);
+      } else if (motion === 'pan_right') {
+        transforms.push(`scale(1.14) translateX(${(-6.0 + 12.0 * prog).toFixed(2)}%)`);
+      }
+    }
+
     if (activeVideoClip.flip_h) transforms.push('scaleX(-1)');
     if (activeVideoClip.rotation) transforms.push(`rotate(${activeVideoClip.rotation}deg)`);
 
     return {
       ...base,
+      opacity: trOpacity,
       transformCss: transforms.length > 0 ? transforms.join(' ') : 'none',
+      flashWhiteAlpha,
     };
   }, [activeVideoClip, playhead]);
+
+  const activeOverlayVisualStyles = useMemo(() => {
+    if (!activeOverlayClip) {
+      return { filterCss: 'none', opacity: 1, transformCss: 'none' };
+    }
+    const elapsed = Math.max(0, playhead - activeOverlayClip.timeline_start);
+    const dur = getClipTimelineDuration(activeOverlayClip);
+    const base = computeClipPreviewStyles(activeOverlayClip, elapsed, dur);
+
+    const transforms: string[] = [];
+    if (activeOverlayClip.flip_h) transforms.push('scaleX(-1)');
+    if (activeOverlayClip.rotation) transforms.push(`rotate(${activeOverlayClip.rotation}deg)`);
+
+    return {
+      filterCss: base.filterCss,
+      opacity: base.opacity,
+      transformCss: transforms.length > 0 ? transforms.join(' ') : 'none',
+    };
+  }, [activeOverlayClip, playhead]);
 
   const activeTitles = useMemo(() => {
     return project.titles.filter(
@@ -282,9 +533,9 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
     return project.subtitles.find((cue) => playhead >= cue.start && playhead <= cue.end) ?? null;
   }, [playhead, project.subtitles]);
 
-  // Interactive drag-to-position for Title Overlays directly inside Program Monitor
+  // Interactive drag-to-position for Title Overlays, V2 PiP Clips & Privacy Blur Box inside Monitor
   useEffect(() => {
-    if (!draggingMonitorTitleId) return;
+    if (!draggingMonitorTitleId && !draggingPipClipId && !draggingBlurClipId) return;
 
     const onMove = (e: MouseEvent) => {
       const stage = stageRef.current;
@@ -295,17 +546,49 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
       const xPct = Math.max(4, Math.min(96, ((e.clientX - rect.left) / rect.width) * 100));
       const yPct = Math.max(5, Math.min(95, ((e.clientY - rect.top) / rect.height) * 100));
 
-      commitProjectChange((prev) => ({
-        ...prev,
-        titles: prev.titles.map((t) =>
-          t.id === draggingMonitorTitleId
-            ? { ...t, x_pct: Number(xPct.toFixed(1)), y_pct: Number(yPct.toFixed(1)) }
-            : t
-        ),
-      }));
+      if (draggingMonitorTitleId) {
+        commitProjectChange((prev) => ({
+          ...prev,
+          titles: prev.titles.map((t) =>
+            t.id === draggingMonitorTitleId
+              ? { ...t, x_pct: Number(xPct.toFixed(1)), y_pct: Number(yPct.toFixed(1)) }
+              : t
+          ),
+        }));
+      } else if (draggingPipClipId) {
+        commitProjectChange((prev) => ({
+          ...prev,
+          clips: prev.clips.map((c) =>
+            c.id === draggingPipClipId
+              ? {
+                  ...c,
+                  pip_x_pct: Number(xPct.toFixed(1)),
+                  pip_y_pct: Number(yPct.toFixed(1)),
+                }
+              : c
+          ),
+        }));
+      } else if (draggingBlurClipId) {
+        commitProjectChange((prev) => ({
+          ...prev,
+          clips: prev.clips.map((c) =>
+            c.id === draggingBlurClipId
+              ? {
+                  ...c,
+                  blur_x_pct: Number(xPct.toFixed(1)),
+                  blur_y_pct: Number(yPct.toFixed(1)),
+                }
+              : c
+          ),
+        }));
+      }
     };
 
-    const onUp = () => setDraggingMonitorTitleId(null);
+    const onUp = () => {
+      setDraggingMonitorTitleId(null);
+      setDraggingPipClipId(null);
+      setDraggingBlurClipId(null);
+    };
 
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
@@ -313,7 +596,7 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
-  }, [commitProjectChange, draggingMonitorTitleId]);
+  }, [commitProjectChange, draggingBlurClipId, draggingMonitorTitleId, draggingPipClipId]);
 
   // Master playback loop
   useEffect(() => {
@@ -331,6 +614,19 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
       lastTs = now;
 
       const nextTime = playheadRef.current + dt;
+      const loopIn = project.in_point_sec ?? null;
+      const loopOut = project.out_point_sec ?? null;
+      if (
+        loopIn !== null &&
+        loopOut !== null &&
+        loopOut > loopIn + 0.15 &&
+        playheadRef.current <= loopOut + 0.1 &&
+        nextTime >= loopOut
+      ) {
+        setPlayhead(loopIn);
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
       if (nextTime >= sequenceDuration) {
         setPlayhead(sequenceDuration);
         setIsPlaying(false);
@@ -342,9 +638,9 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, sequenceDuration]);
+  }, [isPlaying, project.in_point_sec, project.out_point_sec, sequenceDuration]);
 
-  // Sync Program Monitor <video>
+  // Sync V1 Program Monitor <video>
   useEffect(() => {
     const videoEl = programVideoRef.current;
     const bgEl = blurBgVideoRef.current;
@@ -406,6 +702,49 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
       }
     }
   }, [activeVideoAsset, activeVideoClip, isPlaying, playhead]);
+
+  // Sync V2 PiP Overlay <video>
+  useEffect(() => {
+    const pipEl = pipVideoRef.current;
+    if (!activeOverlayClip || !activeOverlayAsset || activeOverlayAsset.media_type !== 'video') {
+      if (pipEl && !pipEl.paused) pipEl.pause();
+      return;
+    }
+
+    const elapsed = Math.max(0, playhead - activeOverlayClip.timeline_start);
+    const expectedSourceTime = activeOverlayClip.source_start + elapsed * activeOverlayClip.speed;
+    const clipDur = getClipTimelineDuration(activeOverlayClip);
+
+    let fadeGain = 1;
+    const fi = activeOverlayClip.fade_in ?? 0;
+    const fo = activeOverlayClip.fade_out ?? 0;
+    if (fi > 0.02 && elapsed < fi) fadeGain = Math.min(1, elapsed / fi);
+    if (fo > 0.02 && elapsed > clipDur - fo) {
+      fadeGain = Math.min(fadeGain, Math.max(0, (clipDur - elapsed) / fo));
+    }
+
+    if (pipEl) {
+      pipEl.playbackRate = activeOverlayClip.speed;
+      pipEl.muted = activeOverlayClip.muted;
+      pipEl.volume = activeOverlayClip.muted
+        ? 0
+        : Math.min(1, Math.max(0, activeOverlayClip.volume * fadeGain));
+
+      if (Math.abs(pipEl.currentTime - expectedSourceTime) > (isPlaying ? 0.22 : 0.04)) {
+        try {
+          pipEl.currentTime = expectedSourceTime;
+        } catch {
+          // metadata loading
+        }
+      }
+
+      if (isPlaying && pipEl.paused) {
+        pipEl.play().catch(() => {});
+      } else if (!isPlaying && !pipEl.paused) {
+        pipEl.pause();
+      }
+    }
+  }, [activeOverlayAsset, activeOverlayClip, isPlaying, playhead]);
 
   // Sync overlapping A1 & VO audio tracks
   useEffect(() => {
@@ -497,7 +836,9 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
         timeline_start:
           explicitStartSec !== undefined
             ? Number(Math.max(0, explicitStartSec).toFixed(3))
-            : Number(trackEnd.toFixed(3)),
+            : resolvedTrack === 'overlay'
+              ? Number(playhead.toFixed(3))
+              : Number(trackEnd.toFixed(3)),
         source_start: 0,
         source_end: Number(defaultDuration.toFixed(3)),
         speed: 1.0,
@@ -513,6 +854,15 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
         flip_h: false,
         rotation: 0,
         denoise: false,
+        opacity: 1.0,
+        sharpen: 0.0,
+        chroma_key_enabled: false,
+        chroma_key_color: '#00ff00',
+        chroma_key_similarity: 0.28,
+        chroma_key_blend: 0.08,
+        pip_x_pct: 76.0,
+        pip_y_pct: 74.0,
+        pip_scale: 0.34,
       };
 
       commitProjectChange((prev) => ({
@@ -522,8 +872,268 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
       setSelectedTitleId(null);
       setSelectedClipId(newClip.id);
     },
-    [commitProjectChange, project.clips]
+    [commitProjectChange, playhead, project.clips]
   );
+
+  const handleAddMarker = useCallback(() => {
+    const markerNum = (project.markers?.length || 0) + 1;
+    const newMarker: TimelineMarker = {
+      id: makeId('mk'),
+      time_sec: Number(playhead.toFixed(3)),
+      label: `M${markerNum}`,
+      color: '#f59e0b',
+    };
+    commitProjectChange((prev) => ({
+      ...prev,
+      markers: [...(prev.markers || []), newMarker],
+    }));
+  }, [commitProjectChange, playhead, project.markers]);
+
+  const handleRemoveMarker = useCallback(
+    (markerId: string) => {
+      commitProjectChange((prev) => ({
+        ...prev,
+        markers: (prev.markers || []).filter((m) => m.id !== markerId),
+      }));
+    },
+    [commitProjectChange]
+  );
+
+  const handleCloseGaps = useCallback(() => {
+    commitProjectChange((prev) => {
+      const targetTracks: TrackKind[] = selectedClip
+        ? [selectedClip.track]
+        : ['video', 'audio', 'voiceover'];
+      const updatedClips = [...prev.clips];
+
+      for (const trk of targetTracks) {
+        const sorted = updatedClips
+          .filter((c) => c.track === trk)
+          .sort((a, b) => a.timeline_start - b.timeline_start);
+        let cursor = 0;
+        for (const item of sorted) {
+          const idx = updatedClips.findIndex((c) => c.id === item.id);
+          if (idx !== -1) {
+            updatedClips[idx] = {
+              ...updatedClips[idx],
+              timeline_start: Number(cursor.toFixed(3)),
+            };
+            cursor += getClipTimelineDuration(updatedClips[idx]);
+          }
+        }
+      }
+      return { ...prev, clips: updatedClips };
+    });
+  }, [commitProjectChange, selectedClip]);
+
+  const handleDetachAudio = useCallback(() => {
+    if (!selectedClip) return;
+    const asset = assetsById[selectedClip.asset_id];
+    if (!asset || !asset.has_audio) return;
+
+    const detachedAudio: TimelineClip = {
+      id: makeId('clip'),
+      asset_id: asset.id,
+      track: 'audio',
+      name: `${selectedClip.name} (Audio)`,
+      timeline_start: selectedClip.timeline_start,
+      source_start: selectedClip.source_start,
+      source_end: selectedClip.source_end,
+      speed: selectedClip.speed,
+      volume: selectedClip.volume,
+      muted: false,
+      fade_in: selectedClip.fade_in ?? 0,
+      fade_out: selectedClip.fade_out ?? 0,
+      denoise: selectedClip.denoise ?? false,
+    };
+
+    commitProjectChange((prev) => ({
+      ...prev,
+      clips: [
+        ...prev.clips.map((c) => (c.id === selectedClip.id ? { ...c, muted: true } : c)),
+        detachedAudio,
+      ],
+    }));
+    setSelectedClipId(detachedAudio.id);
+  }, [assetsById, commitProjectChange, selectedClip]);
+
+  const handleFreezeFrameAtPlayhead = useCallback(async () => {
+    const targetClip = activeVideoClip;
+    const targetAsset = activeVideoAsset;
+    if (!targetClip || !targetAsset || targetAsset.media_type !== 'video') return;
+
+    setFreezingFrame(true);
+    setIsPlaying(false);
+    try {
+      const elapsed = Math.max(0, playhead - targetClip.timeline_start);
+      const sourceTime = targetClip.source_start + elapsed * targetClip.speed;
+      const pngAsset = await api.captureSnapshot(targetAsset.id, sourceTime);
+      onAssetsImported([pngAsset]);
+
+      const freezeDuration = 2.0;
+      const clipEnd = targetClip.timeline_start + getClipTimelineDuration(targetClip);
+      const splitInside =
+        playhead > targetClip.timeline_start + 0.08 && playhead < clipEnd - 0.08;
+
+      const freezeClip: TimelineClip = {
+        id: makeId('clip'),
+        asset_id: pngAsset.id,
+        track: 'video',
+        name: `Freeze · ${targetClip.name}`,
+        timeline_start: Number(playhead.toFixed(3)),
+        source_start: 0,
+        source_end: freezeDuration,
+        speed: 1.0,
+        volume: 1.0,
+        muted: true,
+        filter_preset: targetClip.filter_preset,
+        brightness: targetClip.brightness,
+        contrast: targetClip.contrast,
+        saturation: targetClip.saturation,
+        zoom: targetClip.zoom,
+        flip_h: targetClip.flip_h,
+        rotation: targetClip.rotation,
+      };
+
+      commitProjectChange((prev) => {
+        const nextClips: TimelineClip[] = [];
+        for (const c of prev.clips) {
+          if (c.id === targetClip.id && splitInside) {
+            const leftClip: TimelineClip = {
+              ...c,
+              source_end: Number(sourceTime.toFixed(3)),
+              fade_out: 0,
+            };
+            const rightClip: TimelineClip = {
+              ...c,
+              id: makeId('clip'),
+              timeline_start: Number((playhead + freezeDuration).toFixed(3)),
+              source_start: Number(sourceTime.toFixed(3)),
+              fade_in: 0,
+            };
+            nextClips.push(leftClip, freezeClip, rightClip);
+          } else if (c.id === targetClip.id) {
+            freezeClip.timeline_start = Number(clipEnd.toFixed(3));
+            nextClips.push(c, freezeClip);
+          } else if (c.track === 'video' && c.timeline_start >= playhead - 0.02) {
+            nextClips.push({
+              ...c,
+              timeline_start: Number((c.timeline_start + freezeDuration).toFixed(3)),
+            });
+          } else {
+            nextClips.push(c);
+          }
+        }
+        return { ...prev, clips: nextClips };
+      });
+      setSelectedClipId(freezeClip.id);
+    } catch {
+      // ignore
+    } finally {
+      setFreezingFrame(false);
+    }
+  }, [activeVideoAsset, activeVideoClip, commitProjectChange, onAssetsImported, playhead]);
+
+  const handleDetectSceneCuts = useCallback(async () => {
+    if (!selectedClip) return;
+    const asset = assetsById[selectedClip.asset_id];
+    if (!asset || asset.media_type !== 'video') return;
+
+    setDetectingScenes(true);
+    setSceneNotice(null);
+    try {
+      const res = await api.detectSceneCuts({
+        asset_id: selectedClip.asset_id,
+        source_start: selectedClip.source_start,
+        source_end: selectedClip.source_end,
+        threshold: 10.0,
+        min_scene_sec: 0.6,
+      });
+
+      if (res.scene_count <= 1 || res.spans.length <= 1) {
+        setSceneNotice('Single continuous shot');
+        window.setTimeout(() => setSceneNotice(null), 2500);
+        return;
+      }
+
+      let cursor = selectedClip.timeline_start;
+      const generated: TimelineClip[] = res.spans.map((span, idx) => {
+        const segDur = (span.source_end - span.source_start) / selectedClip.speed;
+        const shotClip: TimelineClip = {
+          ...selectedClip,
+          id: idx === 0 ? selectedClip.id : makeId('clip'),
+          name: `${selectedClip.name} · S${idx + 1}`,
+          timeline_start: Number(cursor.toFixed(3)),
+          source_start: span.source_start,
+          source_end: span.source_end,
+        };
+        cursor += segDur;
+        return shotClip;
+      });
+
+      commitProjectChange((prev) => ({
+        ...prev,
+        clips: prev.clips.flatMap((c) => (c.id === selectedClip.id ? generated : [c])),
+      }));
+      setSceneNotice(`Split into ${res.scene_count} scenes`);
+      window.setTimeout(() => setSceneNotice(null), 3000);
+    } catch (err) {
+      setSceneNotice(err instanceof Error ? err.message : 'Scene analysis failed');
+    } finally {
+      setDetectingScenes(false);
+    }
+  }, [assetsById, commitProjectChange, selectedClip]);
+
+  const handleDetectAudioBeats = useCallback(async () => {
+    if (!selectedClip) return;
+    const asset = assetsById[selectedClip.asset_id];
+    if (!asset || !asset.has_audio) return;
+
+    setDetectingBeats(true);
+    setBeatNotice(null);
+    try {
+      const res = await api.detectAudioBeats({
+        asset_id: selectedClip.asset_id,
+        every_n_beats: 2,
+        max_markers: 64,
+      });
+
+      const inClipRange = res.beat_times.filter(
+        (bt) => bt >= selectedClip.source_start && bt <= selectedClip.source_end
+      );
+      if (inClipRange.length === 0) {
+        setBeatNotice(`${res.estimated_bpm} BPM · No beats in trim`);
+        window.setTimeout(() => setBeatNotice(null), 2600);
+        return;
+      }
+
+      const beatMarkers: TimelineMarker[] = inClipRange.map((srcBeat, idx) => ({
+        id: makeId('bm'),
+        time_sec: Number(
+          (
+            selectedClip.timeline_start +
+            (srcBeat - selectedClip.source_start) / selectedClip.speed
+          ).toFixed(3)
+        ),
+        label: `B${idx + 1}`,
+        color: '#06b6d4',
+      }));
+
+      commitProjectChange((prev) => ({
+        ...prev,
+        markers: [
+          ...(prev.markers || []).filter((m) => !m.label.startsWith('B')),
+          ...beatMarkers,
+        ],
+      }));
+      setBeatNotice(`${res.estimated_bpm} BPM · +${beatMarkers.length} markers`);
+      window.setTimeout(() => setBeatNotice(null), 3200);
+    } catch (err) {
+      setBeatNotice(err instanceof Error ? err.message : 'Beat detection failed');
+    } finally {
+      setDetectingBeats(false);
+    }
+  }, [assetsById, commitProjectChange, selectedClip]);
 
   const handleAddTitle = useCallback(
     (preset: 'headline' | 'lower_third' | 'watermark') => {
@@ -575,7 +1185,7 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
                 font_family: 'Arial Black',
                 font_size: 68,
                 color: '#ffffff',
-                bg_color: '#0284c7',
+                bg_color: '#2563eb',
                 bg_opacity: 0.85,
                 bold: true,
                 uppercase: true,
@@ -629,8 +1239,31 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
     (preset: VisualFilterId) => {
       commitProjectChange((prev) => ({
         ...prev,
-        clips: prev.clips.map((c) => (c.track === 'video' ? { ...c, filter_preset: preset } : c)),
+        clips: prev.clips.map((c) =>
+          c.track === 'video' || c.track === 'overlay' ? { ...c, filter_preset: preset } : c
+        ),
       }));
+    },
+    [commitProjectChange]
+  );
+
+  const handleApplyTransitionToAllCuts = useCallback(
+    (transition: TransitionType, duration: number) => {
+      commitProjectChange((prev) => {
+        const sortedV1Ids = prev.clips
+          .filter((c) => c.track === 'video')
+          .sort((a, b) => a.timeline_start - b.timeline_start)
+          .map((c) => c.id);
+        const firstId = sortedV1Ids[0];
+        return {
+          ...prev,
+          clips: prev.clips.map((c) =>
+            c.track === 'video' && c.id !== firstId
+              ? { ...c, transition_in: transition, transition_duration: duration }
+              : c
+          ),
+        };
+      });
     },
     [commitProjectChange]
   );
@@ -754,7 +1387,7 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
       });
 
       if (res.removed_gaps === 0 || res.spans.length === 0) {
-        setSilenceNotice('No silent pauses detected');
+        setSilenceNotice('No silent pauses found');
         window.setTimeout(() => setSilenceNotice(null), 2500);
         return;
       }
@@ -779,7 +1412,7 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
       }));
 
       const savedSec = Math.max(0, res.original_duration - res.kept_duration);
-      setSilenceNotice(`Cut ${res.removed_gaps} pauses (-${savedSec.toFixed(1)}s)`);
+      setSilenceNotice(`Trimmed ${res.removed_gaps} pauses (-${savedSec.toFixed(1)}s)`);
       window.setTimeout(() => setSilenceNotice(null), 3000);
     } catch (err) {
       setSilenceNotice(err instanceof Error ? err.message : 'Silence analysis failed');
@@ -797,7 +1430,7 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
         (playhead - activeVideoClip.timeline_start) * activeVideoClip.speed;
       const pngAsset = await api.captureSnapshot(activeVideoAsset.id, sourceTime);
       onAssetsImported([pngAsset]);
-      setSnapNotice('Snapshot Saved');
+      setSnapNotice('Saved PNG');
       window.setTimeout(() => setSnapNotice(null), 2200);
     } catch {
       // ignore
@@ -836,6 +1469,7 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
         ...loaded,
         framing_mode: loaded.framing_mode || 'fit',
         titles: loaded.titles || [],
+        markers: loaded.markers || [],
         subtitle_style: loaded.subtitle_style || { ...DEFAULT_SUBTITLE_STYLE },
         burn_subtitles: loaded.burn_subtitles ?? true,
         normalize_loudness: loaded.normalize_loudness ?? false,
@@ -857,6 +1491,42 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
     },
     [addAssetToTrack, onAssetsImported]
   );
+
+  const handleSfxGenerated = useCallback(
+    (asset: MediaAsset, startSec: number) => {
+      onAssetsImported([asset]);
+      addAssetToTrack(asset, 'audio', startSec);
+    },
+    [addAssetToTrack, onAssetsImported]
+  );
+
+  const handleSetInPoint = useCallback(() => {
+    const pt = Number(playhead.toFixed(3));
+    commitProjectChange((p) => ({
+      ...p,
+      in_point_sec: pt,
+      out_point_sec:
+        p.out_point_sec !== null && p.out_point_sec !== undefined && p.out_point_sec <= pt
+          ? null
+          : p.out_point_sec,
+    }));
+  }, [commitProjectChange, playhead]);
+
+  const handleSetOutPoint = useCallback(() => {
+    const pt = Number(playhead.toFixed(3));
+    commitProjectChange((p) => ({
+      ...p,
+      out_point_sec: pt,
+      in_point_sec:
+        p.in_point_sec !== null && p.in_point_sec !== undefined && p.in_point_sec >= pt
+          ? 0
+          : p.in_point_sec,
+    }));
+  }, [commitProjectChange, playhead]);
+
+  const handleClearInOut = useCallback(() => {
+    commitProjectChange((p) => ({ ...p, in_point_sec: null, out_point_sec: null }));
+  }, [commitProjectChange]);
 
   const handlePlaceStemOnTrack = useCallback(
     (assetId: string, track: TrackKind, alignToClip?: TimelineClip | null) => {
@@ -958,6 +1628,18 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         handleSaveProject();
+      } else if (!e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        handleAddMarker();
+      } else if (!e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'i') {
+        e.preventDefault();
+        handleSetInPoint();
+      } else if (!e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'o') {
+        e.preventDefault();
+        handleSetOutPoint();
+      } else if (e.altKey && e.key.toLowerCase() === 'x') {
+        e.preventDefault();
+        handleClearInOut();
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         setIsPlaying(false);
@@ -985,10 +1667,14 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    handleAddMarker,
+    handleClearInOut,
     handleDeleteSelected,
     handleDuplicateSelected,
     handleRedo,
     handleSaveProject,
+    handleSetInPoint,
+    handleSetOutPoint,
     handleSplitAtPlayhead,
     handleTogglePlay,
     handleUndo,
@@ -1072,7 +1758,61 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
     return { aspectRatio: '16 / 9', width: '100%', maxHeight: '100%' };
   }, [project.aspect_ratio]);
 
-  // Live Program Monitor Title Overlays Renderer (Interactive Drag-to-Position!)
+  // Live Program Monitor Draggable V2 Picture-in-Picture Overlay
+  const renderLivePipOverlay = () => {
+    if (!activeOverlayClip || !activeOverlayAsset) return null;
+    const xPct = activeOverlayClip.pip_x_pct ?? 76;
+    const yPct = activeOverlayClip.pip_y_pct ?? 74;
+    const scalePct = Math.max(10, Math.min(100, (activeOverlayClip.pip_scale ?? 0.34) * 100));
+    const isSelected = activeOverlayClip.id === selectedClipId;
+
+    return (
+      <div
+        onMouseDown={(e) => {
+          e.stopPropagation();
+          setSelectedTitleId(null);
+          setSelectedClipId(activeOverlayClip.id);
+          setDraggingPipClipId(activeOverlayClip.id);
+        }}
+        title="V2 Overlay — Drag to reposition Picture-in-Picture"
+        style={{
+          left: `${xPct}%`,
+          top: `${yPct}%`,
+          width: `${scalePct}%`,
+          maxHeight: `${scalePct}%`,
+          transform: 'translate(-50%, -50%)',
+          opacity: activeOverlayVisualStyles.opacity,
+          outline: isSelected ? '1.5px solid #06b6d4' : '1px solid rgba(255,255,255,0.16)',
+        }}
+        className="absolute z-20 rounded-[3px] overflow-hidden cursor-move shadow-xl bg-black/40 flex items-center justify-center"
+      >
+        {activeOverlayAsset.media_type === 'video' ? (
+          <video
+            ref={pipVideoRef}
+            src={resolveBackendMediaUrl(activeOverlayAsset.stream_url) || undefined}
+            playsInline
+            style={{
+              filter: activeOverlayVisualStyles.filterCss,
+              transform: activeOverlayVisualStyles.transformCss,
+            }}
+            className="w-full h-full object-contain pointer-events-none"
+          />
+        ) : (
+          <img
+            src={resolveBackendMediaUrl(activeOverlayAsset.stream_url) || undefined}
+            alt={activeOverlayClip.name}
+            style={{
+              filter: activeOverlayVisualStyles.filterCss,
+              transform: activeOverlayVisualStyles.transformCss,
+            }}
+            className="w-full h-full object-contain pointer-events-none"
+          />
+        )}
+      </div>
+    );
+  };
+
+  // Live Program Monitor Draggable Title Overlays
   const renderLiveTitleOverlays = () => {
     return activeTitles.map((t) => {
       const elapsed = Math.max(0, playhead - t.timeline_start);
@@ -1098,7 +1838,7 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
             setRightTab('titles');
             setDraggingMonitorTitleId(t.id);
           }}
-          title="Drag to reposition title overlay"
+          title="Drag to reposition"
           style={{
             left: `${t.x_pct}%`,
             top: `${t.y_pct}%`,
@@ -1112,10 +1852,10 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
               t.bg_opacity > 0.02 ? hexToRgba(t.bg_color, t.bg_opacity) : 'transparent',
             textShadow:
               t.bg_opacity <= 0.02 ? '0 2px 6px rgba(0,0,0,0.85), 0 0 2px #000' : 'none',
-            outline: isSelected ? '1.5px dashed #38bdf8' : 'none',
+            outline: isSelected ? '1.5px solid var(--oc-accent)' : 'none',
             outlineOffset: '3px',
           }}
-          className="absolute z-30 px-3 py-1 rounded-sm cursor-move select-none whitespace-pre-line text-center max-w-[88%]"
+          className="absolute z-30 px-3 py-1 rounded cursor-move select-none whitespace-pre-line text-center max-w-[88%]"
         >
           {displayTxt}
         </div>
@@ -1123,7 +1863,7 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
     });
   };
 
-  // Live Program Monitor Subtitle Overlay Renderer
+  // Live Program Monitor Subtitle Overlay
   const renderLiveSubtitleOverlay = (cue: SubtitleCue, style: SubtitleStyle) => {
     const posClass =
       style.position === 'top'
@@ -1160,7 +1900,7 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
 
     return (
       <div
-        className={`absolute left-[7%] right-[7%] ${posClass} pointer-events-none text-center z-20 select-none`}
+        className={`absolute left-[7%] right-[7%] ${posClass} pointer-events-none text-center z-25 select-none`}
         style={{
           fontFamily: style.font_family,
           fontSize: `${previewFontPx}px`,
@@ -1195,9 +1935,43 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
     );
   };
 
+  // Rule-of-Thirds & Social 9:16 UI Safe-Zone Overlay
+  const renderMonitorGuides = () => {
+    if (guideMode === 'off') return null;
+    if (guideMode === 'grid') {
+      return (
+        <div className="absolute inset-0 z-40 pointer-events-none">
+          <div className="absolute left-1/3 top-0 bottom-0 w-[1px] bg-white/20" />
+          <div className="absolute left-2/3 top-0 bottom-0 w-[1px] bg-white/20" />
+          <div className="absolute top-1/3 left-0 right-0 h-[1px] bg-white/20" />
+          <div className="absolute top-2/3 left-0 right-0 h-[1px] bg-white/20" />
+        </div>
+      );
+    }
+    return (
+      <div className="absolute inset-0 z-40 pointer-events-none">
+        <div className="absolute inset-[6%] border border-dashed border-cyan-400/45" />
+        {project.aspect_ratio === '9:16' && (
+          <>
+            <div className="absolute right-1.5 bottom-[16%] top-[42%] w-[14%] rounded border border-rose-400/40 bg-rose-500/10 flex items-center justify-center">
+              <span className="text-[8px] font-mono text-rose-200 -rotate-90 whitespace-nowrap">
+                SOCIAL UI
+              </span>
+            </div>
+            <div className="absolute left-1.5 right-[17%] bottom-1.5 h-[14%] rounded border border-amber-400/40 bg-amber-500/10 flex items-center justify-center">
+              <span className="text-[8px] font-mono text-amber-200">CAPTION EXCLUSION</span>
+            </div>
+          </>
+        )}
+      </div>
+    );
+  };
+
+  const selectedClipAsset = selectedClip ? assetsById[selectedClip.asset_id] ?? null : null;
+
   return (
     <div className="h-full flex flex-col overflow-hidden">
-      {/* Studio Sequence Top Bar */}
+      {/* Uncluttered Sequence Header Bar */}
       <div
         style={{
           backgroundColor: 'var(--oc-surface)',
@@ -1205,40 +1979,48 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
         }}
         className="h-10 px-4 flex items-center justify-between gap-3 shrink-0"
       >
-        <div className="flex items-center gap-1.5 min-w-0">
+        {/* Left: Seamless Inline Title + Project Actions + Undo/Redo */}
+        <div className="flex items-center gap-2 min-w-0">
           <input
             type="text"
             value={project.name}
             onChange={(e) => commitProjectChange((p) => ({ ...p, name: e.target.value }))}
-            className="h-7 w-36 px-2.5 rounded text-xs font-medium oc-input"
-            title="Sequence Name"
+            className="h-7 w-40 px-2 rounded-md text-xs font-semibold bg-transparent border border-transparent hover:border-[var(--oc-border)] focus:border-[var(--oc-accent)] focus:bg-[var(--oc-input)] outline-none transition-colors"
+            title="Rename sequence"
           />
 
-          <button
-            type="button"
-            disabled={undoStack.length === 0}
-            onClick={handleUndo}
-            title="Undo (Ctrl+Z)"
-            className="h-7 px-2 rounded text-[11px] font-medium oc-btn-secondary disabled:opacity-35"
+          <div
+            style={{
+              backgroundColor: 'var(--oc-input)',
+              border: '1px solid var(--oc-border)',
+            }}
+            className="inline-flex items-center rounded-md p-0.5"
           >
-            Undo
-          </button>
-
-          <button
-            type="button"
-            disabled={redoStack.length === 0}
-            onClick={handleRedo}
-            title="Redo (Ctrl+Y)"
-            className="h-7 px-2 rounded text-[11px] font-medium oc-btn-secondary disabled:opacity-35"
-          >
-            Redo
-          </button>
+            <button
+              type="button"
+              disabled={undoStack.length === 0}
+              onClick={handleUndo}
+              title="Undo (Ctrl+Z)"
+              className="h-5 px-2 rounded text-[11px] oc-btn-ghost disabled:opacity-30"
+            >
+              Undo
+            </button>
+            <button
+              type="button"
+              disabled={redoStack.length === 0}
+              onClick={handleRedo}
+              title="Redo (Ctrl+Y)"
+              className="h-5 px-2 rounded text-[11px] oc-btn-ghost disabled:opacity-30"
+            >
+              Redo
+            </button>
+          </div>
 
           <button
             type="button"
             disabled={savingProject}
             onClick={handleSaveProject}
-            className="h-7 px-2.5 rounded text-[11px] font-medium oc-btn-secondary"
+            className="h-7 px-2.5 rounded-md text-[11px] font-medium oc-btn-ghost"
           >
             {savingProject ? 'Saving...' : saveNotice || 'Save'}
           </button>
@@ -1254,88 +2036,86 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
               setSelectedClipId(null);
               setSelectedTitleId(null);
             }}
-            className="h-7 px-2 rounded text-[11px] font-medium oc-btn-secondary"
+            className="h-7 px-2 rounded-md text-[11px] font-medium oc-btn-ghost"
           >
             New
           </button>
+
+          <button
+            type="button"
+            onClick={handleExportProjectJson}
+            className="h-7 px-2 rounded-md text-[11px] font-mono oc-btn-ghost"
+            title="Export portable .omnicut.json project file"
+          >
+            JSON↓
+          </button>
+
+          <button
+            type="button"
+            onClick={() => jsonImportRef.current?.click()}
+            className="h-7 px-2 rounded-md text-[11px] font-mono oc-btn-ghost"
+            title="Import portable .omnicut.json project file"
+          >
+            JSON↑
+          </button>
+          <input
+            ref={jsonImportRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={handleImportProjectJson}
+            className="hidden"
+          />
 
           {savedProjects.length > 0 && (
             <select
               value=""
               onChange={(e) => handleLoadProject(e.target.value)}
-              className="h-7 px-2 rounded text-[11px] oc-input max-w-[130px]"
+              className="h-7 px-2 rounded-md text-[11px] oc-input max-w-[116px]"
             >
-              <option value="">Open...</option>
+              <option value="">Projects...</option>
               {savedProjects.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.name} ({p.clip_count})
+                  {p.name}
                 </option>
               ))}
             </select>
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => handleAddTitle('headline')}
-            className="hidden md:inline-flex items-center h-7 px-2.5 rounded text-[11px] font-medium oc-btn-secondary"
-          >
-            + Title
-          </button>
-
-          <div
-            className="flex items-center rounded overflow-hidden border"
-            style={{ borderColor: 'var(--oc-border)' }}
-            title="Sequence Aspect Ratio"
-          >
-            {(['16:9', '9:16', '1:1'] as AspectRatio[]).map((ratio) => {
-              const active = project.aspect_ratio === ratio;
-              return (
-                <button
-                  key={ratio}
-                  type="button"
-                  onClick={() => commitProjectChange((p) => ({ ...p, aspect_ratio: ratio }))}
-                  style={{
-                    backgroundColor: active ? 'var(--oc-active)' : 'transparent',
-                    color: active ? '#38bdf8' : 'var(--oc-muted)',
-                  }}
-                  className="h-7 px-2 text-[11px] font-mono transition-colors"
-                >
-                  {ratio}
-                </button>
-              );
-            })}
+        {/* Center/Right: Canvas Aspect, Framing & Export */}
+        <div className="flex items-center gap-2.5 shrink-0">
+          <div className="oc-segmented">
+            {(['16:9', '9:16', '1:1'] as AspectRatio[]).map((ratio) => (
+              <button
+                key={ratio}
+                type="button"
+                data-active={project.aspect_ratio === ratio}
+                onClick={() => commitProjectChange((p) => ({ ...p, aspect_ratio: ratio }))}
+                className="oc-segmented-item h-6 px-2.5 font-mono"
+              >
+                {ratio}
+              </button>
+            ))}
           </div>
 
-          <div
-            className="hidden sm:flex items-center rounded overflow-hidden border"
-            style={{ borderColor: 'var(--oc-border)' }}
-            title="Aspect Ratio Framing Mode"
-          >
+          <div className="hidden sm:inline-flex oc-segmented">
             {(
               [
                 { id: 'fit', label: 'Fit' },
-                { id: 'fill', label: 'Crop Fill' },
-                { id: 'blur_bg', label: 'Blur BG' },
+                { id: 'fill', label: 'Fill' },
+                { id: 'blur_bg', label: 'Blur' },
               ] as Array<{ id: FramingMode; label: string }>
-            ).map((fm) => {
-              const active = project.framing_mode === fm.id;
-              return (
-                <button
-                  key={fm.id}
-                  type="button"
-                  onClick={() => commitProjectChange((p) => ({ ...p, framing_mode: fm.id }))}
-                  style={{
-                    backgroundColor: active ? 'var(--oc-active)' : 'transparent',
-                    color: active ? '#38bdf8' : 'var(--oc-muted)',
-                  }}
-                  className="h-7 px-2 text-[11px] font-medium transition-colors"
-                >
-                  {fm.label}
-                </button>
-              );
-            })}
+            ).map((fm) => (
+              <button
+                key={fm.id}
+                type="button"
+                data-active={project.framing_mode === fm.id}
+                onClick={() => commitProjectChange((p) => ({ ...p, framing_mode: fm.id }))}
+                className="oc-segmented-item h-6 px-2.5"
+              >
+                {fm.label}
+              </button>
+            ))}
           </div>
 
           <button
@@ -1345,7 +2125,7 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
               setIsPlaying(false);
               setExportModalOpen(true);
             }}
-            className="h-7 px-3.5 rounded text-xs font-semibold oc-btn-primary disabled:opacity-40"
+            className="h-7 px-4 rounded-md text-xs font-semibold oc-btn-primary disabled:opacity-35"
           >
             Export
           </button>
@@ -1354,7 +2134,7 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
 
       {/* Upper 3-Pane NLE Workspace */}
       <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0 overflow-hidden">
-        {/* 1. Left Pane: Media Bin (3 cols) */}
+        {/* 1. Left Pane: Clean Hover-Action Media Bin with Search & V2 Quick-PiP (3 cols) */}
         <section
           onDragOver={(e) => {
             e.preventDefault();
@@ -1364,26 +2144,37 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
           onDrop={handleBinDrop}
           style={{
             borderRight: '1px solid var(--oc-border)',
-            outline: isDraggingFiles ? '2px solid #38bdf8' : 'none',
+            outline: isDraggingFiles ? '2px solid var(--oc-accent)' : 'none',
             outlineOffset: '-2px',
           }}
           className="lg:col-span-3 flex flex-col min-h-0 overflow-hidden"
         >
           <div
             style={{ borderBottom: '1px solid var(--oc-border)' }}
-            className="h-9 px-3 flex items-center justify-between shrink-0"
+            className="h-9 px-3 flex items-center justify-between gap-2 shrink-0"
           >
-            <span
-              className="text-[10px] font-mono uppercase tracking-[0.1em]"
-              style={{ color: 'var(--oc-muted)' }}
-            >
-              Media Bin ({mediaAssets.length})
+            <span className="text-xs font-medium shrink-0">
+              Media{' '}
+              <span style={{ color: 'var(--oc-muted)' }} className="font-mono text-[11px]">
+                {mediaAssets.length}
+              </span>
             </span>
+
+            {mediaAssets.length > 2 && (
+              <input
+                type="text"
+                value={binFilterQuery}
+                onChange={(e) => setBinFilterQuery(e.target.value)}
+                placeholder="Filter..."
+                className="h-6 w-24 px-2 rounded text-[11px] oc-input"
+              />
+            )}
+
             <button
               type="button"
               disabled={importingFiles}
               onClick={handleNativeOrBrowserImport}
-              className="h-6 px-2.5 rounded text-[11px] font-medium oc-btn-secondary"
+              className="h-6 px-2.5 rounded-md text-[11px] font-medium oc-btn-secondary shrink-0"
             >
               {importingFiles ? 'Loading...' : 'Import'}
             </button>
@@ -1397,16 +2188,16 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
             />
           </div>
 
-          <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
+          <div className="flex-1 overflow-y-auto p-2 space-y-1">
             {mediaAssets.length === 0 ? (
               <div
                 style={{ borderColor: 'var(--oc-border)', color: 'var(--oc-muted)' }}
-                className="h-full rounded border border-dashed flex items-center justify-center text-center p-4 text-xs"
+                className="h-full rounded-lg border border-dashed flex items-center justify-center text-center p-5 text-xs"
               >
-                Drop video, audio, or image files here to start editing.
+                Drop video, audio, or image files here, or double-click items to add to timeline.
               </div>
             ) : (
-              mediaAssets.map((asset) => {
+              filteredMediaAssets.map((asset) => {
                 const isSelected = selectedBinAssetId === asset.id;
                 const thumbSrc = resolveBackendMediaUrl(asset.thumbnail);
 
@@ -1420,85 +2211,111 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
                     onClick={() => onSelectBinAsset(asset.id)}
                     onDoubleClick={() => addAssetToTrack(asset)}
                     style={{
-                      borderColor: isSelected ? '#38bdf8' : 'var(--oc-border)',
-                      backgroundColor: isSelected ? 'var(--oc-active)' : 'var(--oc-surface)',
+                      backgroundColor: isSelected ? 'var(--oc-active)' : 'transparent',
+                      borderColor: isSelected ? 'var(--oc-border-strong)' : 'transparent',
                     }}
-                    className="group rounded border p-2 cursor-pointer transition-colors"
+                    className="group relative rounded-md border p-1.5 flex items-center gap-2.5 cursor-pointer hover:bg-[var(--oc-hover)] transition-colors"
                   >
-                    <div className="flex items-center gap-2.5">
-                      <div
-                        style={{ borderColor: 'var(--oc-border)' }}
-                        className="w-16 aspect-video rounded-sm bg-black border overflow-hidden shrink-0 flex items-center justify-center relative"
-                      >
-                        {thumbSrc ? (
-                          <img src={thumbSrc} alt={asset.name} className="w-full h-full object-cover" />
-                        ) : (
-                          <span className="text-[9px] font-mono uppercase text-neutral-500">
-                            {asset.media_type}
-                          </span>
-                        )}
-                        {asset.duration > 0 && (
-                          <span className="absolute bottom-0.5 right-0.5 px-1 rounded-sm bg-black/80 text-[9px] font-mono text-neutral-200 tabular-nums">
-                            {formatDuration(asset.duration)}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs font-medium truncate" title={asset.name}>
-                          {asset.name}
-                        </p>
-                        <p
-                          style={{ color: 'var(--oc-muted)' }}
-                          className="text-[10px] font-mono tabular-nums mt-0.5"
-                        >
-                          {asset.width && asset.height ? `${asset.width}×${asset.height} · ` : ''}
-                          {formatBytes(asset.size_bytes)}
-                        </p>
-                      </div>
+                    <div
+                      style={{ borderColor: 'var(--oc-border)' }}
+                      className="w-14 aspect-video rounded bg-black border overflow-hidden shrink-0 flex items-center justify-center relative"
+                    >
+                      {thumbSrc ? (
+                        <img
+                          src={thumbSrc}
+                          alt={asset.name}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <span className="text-[8.5px] font-mono uppercase text-neutral-500">
+                          {asset.media_type}
+                        </span>
+                      )}
+                      {asset.duration > 0 && (
+                        <span className="absolute bottom-0.5 right-0.5 px-1 rounded-[2px] bg-black/80 text-[8.5px] font-mono text-neutral-200 tabular-nums">
+                          {formatDuration(asset.duration)}
+                        </span>
+                      )}
                     </div>
 
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-medium truncate" title={asset.name}>
+                        {asset.name}
+                      </p>
+                      <p
+                        style={{ color: 'var(--oc-muted)' }}
+                        className="text-[10.5px] font-mono tabular-nums mt-0.5"
+                      >
+                        {asset.width && asset.height ? `${asset.width}×${asset.height} · ` : ''}
+                        {formatBytes(asset.size_bytes)}
+                      </p>
+                    </div>
+
+                    {/* Hover-Only Clean Quick Actions (V1 Add, V2 PiP, A1 Audio, Remove) */}
                     <div
-                      className="mt-2 pt-1.5 flex items-center justify-between gap-1.5"
-                      style={{ borderTop: '1px solid var(--oc-border)' }}
+                      style={{ backgroundColor: 'var(--oc-elevated)' }}
+                      className="opacity-0 group-hover:opacity-100 flex items-center gap-1 px-1 py-0.5 rounded shadow-sm transition-opacity shrink-0"
                     >
-                      <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          addAssetToTrack(asset);
+                        }}
+                        title="Append to Primary Track"
+                        className="h-5 px-1.5 rounded text-[10px] font-semibold oc-btn-primary"
+                      >
+                        Add
+                      </button>
+                      {(asset.media_type === 'video' || asset.media_type === 'image') && (
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            addAssetToTrack(asset);
+                            addAssetToTrack(asset, 'overlay');
                           }}
-                          className="h-5 px-2 rounded-sm text-[10px] font-medium oc-btn-primary"
+                          title="Place on V2 Picture-in-Picture Overlay track at playhead"
+                          className="h-5 px-1.5 rounded text-[10px] font-mono oc-btn-secondary"
                         >
-                          + {asset.media_type === 'audio' ? 'A1 Track' : 'V1 Track'}
+                          V2
                         </button>
-
-                        {asset.media_type === 'video' && asset.has_audio && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              addAssetToTrack(asset, 'audio');
-                            }}
-                            className="h-5 px-1.5 rounded-sm text-[10px] font-mono oc-btn-secondary"
-                            title="Place audio stream onto A1 Audio Track"
-                          >
-                            + A1
-                          </button>
-                        )}
-                      </div>
-
+                      )}
+                      {asset.media_type === 'video' && asset.has_audio && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            addAssetToTrack(asset, 'audio');
+                          }}
+                          title="Add audio only to A1"
+                          className="h-5 px-1.5 rounded text-[10px] font-mono oc-btn-secondary"
+                        >
+                          A1
+                        </button>
+                      )}
+                      {asset.has_audio && onSendToDjDeck && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSendToDjDeck(asset.id);
+                          }}
+                          title="Load track into DJ Place Dual-Deck Mixer"
+                          className="h-5 px-1.5 rounded text-[10px] font-mono oc-btn-secondary text-cyan-400"
+                        >
+                          DJ
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           api.deleteMediaAsset(asset.id).then(() => onAssetDeleted(asset.id));
                         }}
-                        style={{ color: 'var(--oc-subtle)' }}
-                        className="text-[10px] hover:text-rose-400"
+                        title="Remove from Bin"
+                        className="h-5 px-1.5 rounded text-[10px] oc-btn-ghost hover:text-rose-400"
                       >
-                        Remove
+                        ×
                       </button>
                     </div>
                   </div>
@@ -1508,43 +2325,75 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
           </div>
         </section>
 
-        {/* 2. Center Pane: Program Monitor (6 cols) */}
+        {/* 2. Center Pane: Reference Program Monitor + Guides + Live PiP (6 cols) */}
         <section
           style={{ borderRight: '1px solid var(--oc-border)' }}
-          className="lg:col-span-6 flex flex-col min-h-0 overflow-hidden bg-black"
+          className="lg:col-span-6 flex flex-col min-h-0 overflow-hidden bg-[#07080a]"
         >
           <div
             style={{
               backgroundColor: 'var(--oc-surface)',
               borderBottom: '1px solid var(--oc-border)',
             }}
-            className="h-9 px-3 flex items-center justify-between shrink-0 text-[11px] font-mono"
+            className="h-9 px-3.5 flex items-center justify-between shrink-0 text-xs"
           >
-            <span style={{ color: 'var(--oc-muted)' }} className="uppercase tracking-[0.1em]">
-              Program · {project.aspect_ratio} · {project.framing_mode.toUpperCase()}
+            <span style={{ color: 'var(--oc-muted)' }} className="font-medium">
+              Program Monitor
             </span>
 
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowScopes((s) => !s)}
+                style={{
+                  color: showScopes ? 'var(--oc-accent)' : 'var(--oc-muted)',
+                }}
+                className="h-6 px-2 rounded-md text-[11px] font-medium oc-btn-ghost"
+                title="Toggle Live RGB Histogram Scope"
+              >
+                Scopes
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setGuideMode((curr) =>
+                    curr === 'off' ? 'grid' : curr === 'grid' ? 'safe' : 'off'
+                  )
+                }
+                style={{
+                  color: guideMode !== 'off' ? 'var(--oc-accent)' : 'var(--oc-muted)',
+                }}
+                className="h-6 px-2 rounded-md text-[11px] font-medium oc-btn-ghost"
+                title="Cycle Canvas Guides: Off / 3x3 Grid / Safe Zone"
+              >
+                {guideMode === 'off'
+                  ? 'Guides'
+                  : guideMode === 'grid'
+                    ? 'Guides: 3×3'
+                    : 'Guides: Safe'}
+              </button>
+
               {activeVideoClip && activeVideoAsset?.media_type === 'video' && (
                 <button
                   type="button"
                   disabled={capturingSnap}
                   onClick={handleCaptureSnapshot}
-                  className="h-6 px-2 rounded text-[10px] font-sans font-medium oc-btn-secondary"
-                  title="Extract lossless PNG still frame at playhead"
+                  className="h-6 px-2 rounded-md text-[11px] font-medium oc-btn-ghost"
+                  title="Save lossless PNG frame at playhead"
                 >
-                  {capturingSnap ? 'Saving...' : snapNotice || 'Snapshot PNG'}
+                  {capturingSnap ? 'Saving...' : snapNotice || 'Frame PNG'}
                 </button>
               )}
-              <span className="tabular-nums">{formatTimecode(playhead)}</span>
+              <span className="font-mono text-[11px] tabular-nums">{formatTimecode(playhead)}</span>
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 flex items-center justify-center p-3 overflow-hidden">
+          <div className="flex-1 min-h-0 flex items-center justify-center p-4 overflow-hidden">
             <div
               ref={stageRef}
               style={stageAspectStyle}
-              className="relative bg-neutral-950 border border-neutral-800 overflow-hidden flex items-center justify-center shadow-lg"
+              className="relative bg-black border border-white/[0.08] overflow-hidden flex items-center justify-center shadow-2xl"
             >
               {activeVideoClip && activeVideoAsset ? (
                 <>
@@ -1570,6 +2419,7 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
                   {activeVideoAsset.media_type === 'video' ? (
                     <video
                       ref={programVideoRef}
+                      crossOrigin="anonymous"
                       src={resolveBackendMediaUrl(activeVideoAsset.stream_url) || undefined}
                       playsInline
                       style={{
@@ -1596,6 +2446,15 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
                     />
                   )}
 
+                  {activeClipVisualStyles.flashWhiteAlpha > 0.01 && (
+                    <div
+                      style={{
+                        backgroundColor: `rgba(255,255,255,${activeClipVisualStyles.flashWhiteAlpha.toFixed(3)})`,
+                      }}
+                      className="absolute inset-0 z-20 pointer-events-none"
+                    />
+                  )}
+
                   {activeClipVisualStyles.hasVignette && (
                     <div
                       style={{
@@ -1607,35 +2466,72 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
                   )}
                 </>
               ) : (
-                <div className="text-center px-4">
-                  <div className="text-[11px] font-mono uppercase tracking-widest text-neutral-500">
-                    {project.clips.length === 0 && project.titles.length === 0
-                      ? 'Sequence Empty'
-                      : 'Black Frame'}
-                  </div>
-                  {project.clips.length === 0 && project.titles.length === 0 && (
-                    <div className="text-xs text-neutral-600 mt-1">
-                      Double-click or drag an item from the Media Bin onto the timeline below
+                !activeOverlayClip && (
+                  <div className="text-center px-6">
+                    <div className="text-xs font-medium text-neutral-400">
+                      {project.clips.length === 0 && project.titles.length === 0
+                        ? 'No clips in sequence'
+                        : 'Empty frame'}
                     </div>
-                  )}
-                </div>
+                    {project.clips.length === 0 && project.titles.length === 0 && (
+                      <div className="text-[11px] text-neutral-600 mt-1">
+                        Double-click or drag media onto V1, V2, A1, or VO below
+                      </div>
+                    )}
+                  </div>
+                )
               )}
 
-              {/* Live Draggable T1 Motion Title Overlays */}
-              {renderLiveTitleOverlays()}
+              {activeVideoClip && activeVideoClip.blur_region_enabled && (
+                <div
+                  onMouseDown={(e) => {
+                    e.stopPropagation();
+                    setSelectedTitleId(null);
+                    setSelectedClipId(activeVideoClip.id);
+                    setDraggingBlurClipId(activeVideoClip.id);
+                  }}
+                  title="Privacy Blur Region — Drag to reposition"
+                  style={{
+                    left: `${activeVideoClip.blur_x_pct ?? 50}%`,
+                    top: `${activeVideoClip.blur_y_pct ?? 50}%`,
+                    width: `${activeVideoClip.blur_w_pct ?? 28}%`,
+                    height: `${activeVideoClip.blur_h_pct ?? 18}%`,
+                    transform: 'translate(-50%, -50%)',
+                    backdropFilter: 'blur(15px)',
+                    WebkitBackdropFilter: 'blur(15px)',
+                    border:
+                      activeVideoClip.id === selectedClipId
+                        ? '1.5px dashed rgba(56, 189, 248, 0.85)'
+                        : '1px solid rgba(255,255,255,0.12)',
+                  }}
+                  className="absolute z-20 rounded-[3px] cursor-move bg-white/[0.03]"
+                />
+              )}
 
-              {/* Live CapCut-Style Subtitle Overlay */}
+              {renderLivePipOverlay()}
+              {renderLiveTitleOverlays()}
               {activeSubtitleCue &&
                 renderLiveSubtitleOverlay(activeSubtitleCue, project.subtitle_style)}
+              {renderMonitorGuides()}
+
+              {showScopes && (
+                <div className="absolute top-2.5 left-2.5 z-40 rounded-md border border-white/15 overflow-hidden shadow-lg pointer-events-none">
+                  <div className="px-2 py-0.5 bg-black/85 text-[8.5px] font-mono text-neutral-300 flex justify-between">
+                    <span>RGB PARADE</span>
+                    <span className="text-cyan-400">REC.709</span>
+                  </div>
+                  <canvas ref={scopeCanvasRef} width={136} height={54} className="block" />
+                </div>
+              )}
             </div>
           </div>
         </section>
 
-        {/* 3. Right Pane: Studio Tools (Clip | Color | Titles | Audio | Subs) (3 cols) */}
+        {/* 3. Right Pane: Underline-Tabbed Studio Inspector (3 cols) */}
         <section className="lg:col-span-3 flex flex-col min-h-0 overflow-hidden">
           <div
             style={{ borderBottom: '1px solid var(--oc-border)' }}
-            className="h-9 px-1 grid grid-cols-5 gap-0.5 items-center shrink-0"
+            className="h-9 px-2 flex items-center justify-between shrink-0"
           >
             {(
               [
@@ -1643,7 +2539,7 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
                 { id: 'filters', label: 'Color' },
                 { id: 'titles', label: 'Titles' },
                 { id: 'audio', label: 'Audio' },
-                { id: 'captions', label: 'Subs' },
+                { id: 'captions', label: 'Captions' },
               ] as const
             ).map((tab) => {
               const active = rightTab === tab.id;
@@ -1653,10 +2549,12 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
                   type="button"
                   onClick={() => setRightTab(tab.id)}
                   style={{
-                    backgroundColor: active ? 'var(--oc-active)' : 'transparent',
                     color: active ? 'var(--oc-text)' : 'var(--oc-muted)',
+                    borderBottom: active
+                      ? '2px solid var(--oc-accent)'
+                      : '2px solid transparent',
                   }}
-                  className="h-7 rounded text-[10px] font-medium truncate transition-colors"
+                  className="h-full px-2 text-[11.5px] font-medium transition-colors"
                 >
                   {tab.label}
                 </button>
@@ -1664,13 +2562,14 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
             })}
           </div>
 
-          <div className="flex-1 overflow-y-auto p-3.5 text-xs">
+          <div className="flex-1 overflow-y-auto p-4 text-xs">
             {rightTab === 'filters' && (
               <FiltersPanel
                 selectedClip={selectedClip}
                 videoClipCount={videoClipCount}
                 onUpdateClip={updateClip}
                 onApplyPresetToAllVideo={handleApplyFilterPresetToAllVideo}
+                onApplyTransitionToAllCuts={handleApplyTransitionToAllCuts}
               />
             )}
 
@@ -1702,6 +2601,7 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
                 audioSepTasks={audioSepTasks}
                 onAudioSepTaskUpsert={onAudioSepTaskUpsert}
                 onVoiceoverRecorded={handleVoiceoverRecorded}
+                onSfxGenerated={handleSfxGenerated}
                 onPlaceStemOnTrack={handlePlaceStemOnTrack}
                 onSplitClipToStems={handleSplitClipToStems}
                 onSetPlayingForDub={(play) => {
@@ -1749,29 +2649,36 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
               <div className="space-y-4">
                 {selectedClip ? (
                   <>
-                    <div>
-                      <label
-                        style={{ color: 'var(--oc-muted)' }}
-                        className="block text-[10px] font-mono uppercase mb-1"
-                      >
-                        Clip Label
-                      </label>
-                      <input
-                        type="text"
-                        value={selectedClip.name}
-                        onChange={(e) => updateClip(selectedClip.id, { name: e.target.value })}
-                        className="w-full h-8 px-2.5 rounded text-xs oc-input"
-                      />
-                    </div>
+                    {/* Figma-Style Aligned Property Rows */}
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-3">
+                        <span style={{ color: 'var(--oc-muted)' }}>Name</span>
+                        <input
+                          type="text"
+                          value={selectedClip.name}
+                          onChange={(e) => updateClip(selectedClip.id, { name: e.target.value })}
+                          className="w-40 h-7 px-2 rounded-md text-xs oc-input"
+                        />
+                      </div>
 
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div>
-                        <label
-                          style={{ color: 'var(--oc-muted)' }}
-                          className="block text-[10px] font-mono uppercase mb-1"
+                      <div className="flex items-center justify-between gap-3">
+                        <span style={{ color: 'var(--oc-muted)' }}>Track</span>
+                        <select
+                          value={selectedClip.track}
+                          onChange={(e) =>
+                            updateClip(selectedClip.id, { track: e.target.value as TrackKind })
+                          }
+                          className="w-40 h-7 px-2 rounded-md text-xs oc-input"
                         >
-                          Timeline Start (s)
-                        </label>
+                          <option value="overlay">V2 · Overlay (PiP)</option>
+                          <option value="video">V1 · Video</option>
+                          <option value="audio">A1 · Audio</option>
+                          <option value="voiceover">VO · Voice</option>
+                        </select>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-3">
+                        <span style={{ color: 'var(--oc-muted)' }}>Position (s)</span>
                         <input
                           type="number"
                           min={0}
@@ -1782,101 +2689,115 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
                               timeline_start: Math.max(0, Number(e.target.value) || 0),
                             })
                           }
-                          className="w-full h-8 px-2.5 rounded text-xs font-mono oc-input"
+                          className="w-28 h-7 px-2 rounded-md text-xs font-mono oc-input text-right"
                         />
                       </div>
 
-                      <div>
-                        <label
-                          style={{ color: 'var(--oc-muted)' }}
-                          className="block text-[10px] font-mono uppercase mb-1"
-                        >
-                          Track Lane
-                        </label>
-                        <select
-                          value={selectedClip.track}
-                          onChange={(e) =>
-                            updateClip(selectedClip.id, { track: e.target.value as TrackKind })
-                          }
-                          className="w-full h-8 px-2 rounded text-xs font-mono oc-input"
-                        >
-                          <option value="video">V1 · Video</option>
-                          <option value="audio">A1 · Audio</option>
-                          <option value="voiceover">VO · Voiceover</option>
-                        </select>
+                      <div className="flex items-center justify-between gap-3">
+                        <span style={{ color: 'var(--oc-muted)' }}>Trim In / Out</span>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            min={0}
+                            step={0.1}
+                            value={selectedClip.source_start}
+                            onChange={(e) => {
+                              const val = Math.max(
+                                0,
+                                Math.min(
+                                  selectedClip.source_end - 0.1,
+                                  Number(e.target.value) || 0
+                                )
+                              );
+                              updateClip(selectedClip.id, { source_start: Number(val.toFixed(3)) });
+                            }}
+                            className="w-[62px] h-7 px-1.5 rounded-md text-xs font-mono oc-input text-right"
+                          />
+                          <input
+                            type="number"
+                            min={selectedClip.source_start + 0.1}
+                            step={0.1}
+                            value={selectedClip.source_end}
+                            onChange={(e) => {
+                              const asset = assetsById[selectedClip.asset_id];
+                              const maxD =
+                                asset && asset.media_type !== 'image' && asset.duration > 0
+                                  ? asset.duration
+                                  : 3600;
+                              const val = Math.max(
+                                selectedClip.source_start + 0.1,
+                                Math.min(maxD, Number(e.target.value) || selectedClip.source_end)
+                              );
+                              updateClip(selectedClip.id, { source_end: Number(val.toFixed(3)) });
+                            }}
+                            className="w-[62px] h-7 px-1.5 rounded-md text-xs font-mono oc-input text-right"
+                          />
+                        </div>
                       </div>
                     </div>
 
-                    <div
-                      style={{ borderTop: '1px solid var(--oc-border)' }}
-                      className="pt-3 grid grid-cols-2 gap-2.5"
-                    >
-                      <div>
-                        <label
-                          style={{ color: 'var(--oc-muted)' }}
-                          className="block text-[10px] font-mono uppercase mb-1"
-                        >
-                          Trim In (s)
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          step={0.1}
-                          value={selectedClip.source_start}
-                          onChange={(e) => {
-                            const val = Math.max(
-                              0,
-                              Math.min(selectedClip.source_end - 0.1, Number(e.target.value) || 0)
-                            );
-                            updateClip(selectedClip.id, { source_start: Number(val.toFixed(3)) });
-                          }}
-                          className="w-full h-8 px-2.5 rounded text-xs font-mono oc-input"
-                        />
-                      </div>
-
-                      <div>
-                        <label
-                          style={{ color: 'var(--oc-muted)' }}
-                          className="block text-[10px] font-mono uppercase mb-1"
-                        >
-                          Trim Out (s)
-                        </label>
-                        <input
-                          type="number"
-                          min={selectedClip.source_start + 0.1}
-                          step={0.1}
-                          value={selectedClip.source_end}
-                          onChange={(e) => {
-                            const asset = assetsById[selectedClip.asset_id];
-                            const maxD =
-                              asset && asset.media_type !== 'image' && asset.duration > 0
-                                ? asset.duration
-                                : 3600;
-                            const val = Math.max(
-                              selectedClip.source_start + 0.1,
-                              Math.min(maxD, Number(e.target.value) || selectedClip.source_end)
-                            );
-                            updateClip(selectedClip.id, { source_end: Number(val.toFixed(3)) });
-                          }}
-                          className="w-full h-8 px-2.5 rounded text-xs font-mono oc-input"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Spatial Transform (Video Clips) */}
-                    {selectedClip.track === 'video' && (
+                    {/* V2 Picture-in-Picture Layout Controls */}
+                    {selectedClip.track === 'overlay' && (
                       <div
                         style={{ borderTop: '1px solid var(--oc-border)' }}
-                        className="pt-3 space-y-2"
+                        className="pt-3.5 space-y-2.5"
                       >
                         <div className="flex items-center justify-between">
-                          <span
-                            style={{ color: 'var(--oc-muted)' }}
-                            className="text-[10px] font-mono uppercase"
-                          >
-                            Scale / Zoom
+                          <span style={{ color: 'var(--oc-muted)' }}>PiP Size</span>
+                          <span className="font-mono tabular-nums">
+                            {Math.round((selectedClip.pip_scale ?? 0.34) * 100)}%
                           </span>
-                          <span className="text-[11px] font-mono tabular-nums">
+                        </div>
+                        <input
+                          type="range"
+                          min={12}
+                          max={100}
+                          value={Math.round((selectedClip.pip_scale ?? 0.34) * 100)}
+                          onChange={(e) =>
+                            updateClip(selectedClip.id, {
+                              pip_scale: Number(e.target.value) / 100,
+                            })
+                          }
+                          className="w-full"
+                        />
+
+                        <div className="grid grid-cols-5 gap-1">
+                          {(
+                            [
+                              { label: 'TL', x: 22, y: 22 },
+                              { label: 'TR', x: 78, y: 22 },
+                              { label: 'Center', x: 50, y: 50 },
+                              { label: 'BL', x: 22, y: 76 },
+                              { label: 'BR', x: 78, y: 76 },
+                            ] as const
+                          ).map((pos) => (
+                            <button
+                              key={pos.label}
+                              type="button"
+                              onClick={() =>
+                                updateClip(selectedClip.id, {
+                                  pip_x_pct: pos.x,
+                                  pip_y_pct: pos.y,
+                                })
+                              }
+                              className="h-6 rounded text-[10px] font-mono oc-btn-secondary"
+                            >
+                              {pos.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Spatial Transform (V1 & V2) */}
+                    {(selectedClip.track === 'video' || selectedClip.track === 'overlay') && (
+                      <div
+                        style={{ borderTop: '1px solid var(--oc-border)' }}
+                        className="pt-3.5 space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span style={{ color: 'var(--oc-muted)' }}>Zoom / Orientation</span>
+                          <span className="font-mono tabular-nums">
                             {Math.round((selectedClip.zoom ?? 1) * 100)}%
                           </span>
                         </div>
@@ -1889,22 +2810,21 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
                           onChange={(e) =>
                             updateClip(selectedClip.id, { zoom: Number(e.target.value) / 100 })
                           }
-                          className="w-full accent-sky-500 cursor-pointer"
+                          className="w-full"
                         />
 
-                        <div className="grid grid-cols-4 gap-1">
+                        <div className="grid grid-cols-4 gap-1.5">
                           <button
                             type="button"
                             onClick={() => updateClip(selectedClip.id, { zoom: 1.0 })}
-                            className="h-6 rounded text-[10px] font-mono oc-btn-secondary"
+                            className="h-6 rounded-md text-[10.5px] font-mono oc-btn-secondary"
                           >
                             100%
                           </button>
                           <button
                             type="button"
                             onClick={() => updateClip(selectedClip.id, { zoom: 1.18 })}
-                            className="h-6 rounded text-[10px] font-mono oc-btn-secondary"
-                            title="118% Punch-in jump cut"
+                            className="h-6 rounded-md text-[10.5px] font-mono oc-btn-secondary"
                           >
                             118%
                           </button>
@@ -1914,11 +2834,13 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
                               updateClip(selectedClip.id, { flip_h: !selectedClip.flip_h })
                             }
                             style={{
-                              borderColor: selectedClip.flip_h ? '#38bdf8' : 'var(--oc-border)',
+                              borderColor: selectedClip.flip_h
+                                ? 'var(--oc-accent)'
+                                : 'var(--oc-border)',
                             }}
-                            className="h-6 rounded border text-[10px] font-mono oc-btn-secondary"
+                            className="h-6 rounded-md border text-[10.5px] oc-btn-secondary"
                           >
-                            Flip H
+                            Mirror
                           </button>
                           <button
                             type="button"
@@ -1930,40 +2852,109 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
                                 | 270;
                               updateClip(selectedClip.id, { rotation: nextRot });
                             }}
-                            className="h-6 rounded text-[10px] font-mono oc-btn-secondary"
+                            className="h-6 rounded-md text-[10.5px] font-mono oc-btn-secondary"
                           >
                             {selectedClip.rotation ?? 0}°
                           </button>
                         </div>
+
+                        {selectedClip.track === 'video' && (
+                          <>
+                            <div className="flex items-center justify-between gap-2 pt-1">
+                              <span style={{ color: 'var(--oc-muted)' }}>Camera Motion</span>
+                              <select
+                                value={selectedClip.motion_preset || 'none'}
+                                onChange={(e) =>
+                                  updateClip(selectedClip.id, {
+                                    motion_preset: e.target.value as MotionPresetId,
+                                  })
+                                }
+                                className="w-36 h-7 px-2 rounded-md text-xs oc-input"
+                              >
+                                <option value="none">Static (None)</option>
+                                <option value="zoom_in">Slow Zoom In</option>
+                                <option value="zoom_out">Slow Zoom Out</option>
+                                <option value="pan_left">Pan Right → Left</option>
+                                <option value="pan_right">Pan Left → Right</option>
+                              </select>
+                            </div>
+
+                            <div className="pt-1 space-y-2">
+                              <Switch
+                                checked={Boolean(selectedClip.blur_region_enabled)}
+                                onChange={(v) =>
+                                  updateClip(selectedClip.id, { blur_region_enabled: v })
+                                }
+                                label="Privacy blur / censor region"
+                              />
+
+                              {selectedClip.blur_region_enabled && (
+                                <div className="grid grid-cols-2 gap-2">
+                                  <div>
+                                    <div className="flex justify-between text-[10.5px]">
+                                      <span style={{ color: 'var(--oc-muted)' }}>Box W</span>
+                                      <span className="font-mono">
+                                        {Math.round(selectedClip.blur_w_pct ?? 28)}%
+                                      </span>
+                                    </div>
+                                    <input
+                                      type="range"
+                                      min={6}
+                                      max={90}
+                                      value={Math.round(selectedClip.blur_w_pct ?? 28)}
+                                      onChange={(e) =>
+                                        updateClip(selectedClip.id, {
+                                          blur_w_pct: Number(e.target.value),
+                                        })
+                                      }
+                                      className="w-full"
+                                    />
+                                  </div>
+                                  <div>
+                                    <div className="flex justify-between text-[10.5px]">
+                                      <span style={{ color: 'var(--oc-muted)' }}>Box H</span>
+                                      <span className="font-mono">
+                                        {Math.round(selectedClip.blur_h_pct ?? 18)}%
+                                      </span>
+                                    </div>
+                                    <input
+                                      type="range"
+                                      min={6}
+                                      max={90}
+                                      value={Math.round(selectedClip.blur_h_pct ?? 18)}
+                                      onChange={(e) =>
+                                        updateClip(selectedClip.id, {
+                                          blur_h_pct: Number(e.target.value),
+                                        })
+                                      }
+                                      className="w-full"
+                                    />
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          </>
+                        )}
                       </div>
                     )}
 
-                    {/* Playback Speed */}
-                    <div style={{ borderTop: '1px solid var(--oc-border)' }} className="pt-3">
-                      <div className="flex items-center justify-between mb-1.5">
-                        <span
-                          style={{ color: 'var(--oc-muted)' }}
-                          className="text-[10px] font-mono uppercase"
-                        >
-                          Playback Speed
-                        </span>
-                        <span className="text-[11px] font-mono">{selectedClip.speed}x</span>
+                    {/* Speed */}
+                    <div
+                      style={{ borderTop: '1px solid var(--oc-border)' }}
+                      className="pt-3.5 space-y-2"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span style={{ color: 'var(--oc-muted)' }}>Speed</span>
+                        <span className="font-mono">{selectedClip.speed}x</span>
                       </div>
-                      <div className="grid grid-cols-6 gap-1">
+                      <div className="oc-segmented w-full grid grid-cols-6">
                         {[0.5, 0.75, 1, 1.25, 1.5, 2].map((spd) => (
                           <button
                             key={spd}
                             type="button"
+                            data-active={selectedClip.speed === spd}
                             onClick={() => updateClip(selectedClip.id, { speed: spd })}
-                            style={{
-                              borderColor:
-                                selectedClip.speed === spd ? '#38bdf8' : 'var(--oc-border)',
-                              backgroundColor:
-                                selectedClip.speed === spd
-                                  ? 'var(--oc-active)'
-                                  : 'var(--oc-elevated)',
-                            }}
-                            className="h-7 rounded border text-[10px] font-mono"
+                            className="oc-segmented-item h-6 font-mono text-[10.5px]"
                           >
                             {spd}x
                           </button>
@@ -1971,95 +2962,115 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
                       </div>
                     </div>
 
-                    {/* Audio Gain, Mute & FFT Voice Denoise */}
+                    {/* Audio Level & Switches */}
                     <div
                       style={{ borderTop: '1px solid var(--oc-border)' }}
-                      className="pt-3 space-y-2"
+                      className="pt-3.5 space-y-3"
                     >
-                      <div className="flex items-center justify-between">
-                        <span
-                          style={{ color: 'var(--oc-muted)' }}
-                          className="text-[10px] font-mono uppercase"
-                        >
-                          Audio Gain & DSP
-                        </span>
-                        <span className="text-[11px] font-mono tabular-nums">
-                          {selectedClip.muted
-                            ? 'MUTED'
-                            : `${Math.round(selectedClip.volume * 100)}%`}
-                        </span>
+                      <div>
+                        <div className="flex items-center justify-between mb-1.5">
+                          <span style={{ color: 'var(--oc-muted)' }}>Volume</span>
+                          <span className="font-mono tabular-nums">
+                            {selectedClip.muted
+                              ? 'Muted'
+                              : `${Math.round(selectedClip.volume * 100)}%`}
+                          </span>
+                        </div>
+
+                        <input
+                          type="range"
+                          min={0}
+                          max={200}
+                          value={Math.round(selectedClip.volume * 100)}
+                          onChange={(e) =>
+                            updateClip(selectedClip.id, {
+                              volume: Number(e.target.value) / 100,
+                              muted: false,
+                            })
+                          }
+                          className="w-full"
+                        />
                       </div>
 
-                      <input
-                        type="range"
-                        min={0}
-                        max={200}
-                        value={Math.round(selectedClip.volume * 100)}
-                        onChange={(e) =>
-                          updateClip(selectedClip.id, {
-                            volume: Number(e.target.value) / 100,
-                            muted: false,
-                          })
-                        }
-                        className="w-full accent-sky-500 cursor-pointer"
+                      <Switch
+                        checked={selectedClip.muted}
+                        onChange={(v) => updateClip(selectedClip.id, { muted: v })}
+                        label="Mute audio"
                       />
 
-                      <div className="flex flex-col gap-1.5">
-                        <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-                          <input
-                            type="checkbox"
-                            checked={selectedClip.muted}
-                            onChange={(e) =>
-                              updateClip(selectedClip.id, { muted: e.target.checked })
-                            }
-                            className="w-3.5 h-3.5 rounded accent-sky-500"
-                          />
-                          <span className="text-xs">Mute clip audio</span>
-                        </label>
-
-                        <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(selectedClip.denoise)}
-                            onChange={(e) =>
-                              updateClip(selectedClip.id, { denoise: e.target.checked })
-                            }
-                            className="w-3.5 h-3.5 rounded accent-sky-500"
-                          />
-                          <span className="text-xs">FFT Voice Noise Reduction (afftdn)</span>
-                        </label>
-                      </div>
+                      <Switch
+                        checked={Boolean(selectedClip.denoise)}
+                        onChange={(v) => updateClip(selectedClip.id, { denoise: v })}
+                        label="Voice noise reduction"
+                      />
                     </div>
 
-                    {/* Smart AI / FFmpeg Clip Actions */}
+                    {/* Smart AI & NLE Clip Operations */}
                     <div
                       style={{ borderTop: '1px solid var(--oc-border)' }}
-                      className="pt-3 space-y-2"
+                      className="pt-3.5 space-y-2"
                     >
                       <button
                         type="button"
                         disabled={cuttingSilence}
                         onClick={handleAutoCutSilence}
-                        className="w-full h-8 rounded text-[11px] font-semibold oc-btn-secondary disabled:opacity-40"
-                        title="Detect silent pauses via FFmpeg and ripple-cut dead air"
+                        className="w-full h-7 rounded-md text-xs font-medium oc-btn-secondary disabled:opacity-40"
                       >
                         {cuttingSilence
-                          ? 'Analyzing Audio Pauses...'
-                          : silenceNotice || 'Auto-Cut Silent Pauses'}
+                          ? 'Detecting pauses...'
+                          : silenceNotice || 'Remove Silent Pauses'}
                       </button>
 
-                      <div className="flex items-center gap-2">
+                      {selectedClipAsset?.has_audio && (
+                        <button
+                          type="button"
+                          disabled={detectingBeats}
+                          onClick={handleDetectAudioBeats}
+                          className="w-full h-7 rounded-md text-xs font-medium oc-btn-secondary disabled:opacity-40"
+                          title="Analyze music beat transients and place magnetic snap markers on timeline"
+                        >
+                          {detectingBeats
+                            ? 'Analyzing rhythm...'
+                            : beatNotice || 'Detect Music Beats → Markers'}
+                        </button>
+                      )}
+
+                      {selectedClipAsset?.media_type === 'video' && (
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            disabled={detectingScenes}
+                            onClick={handleDetectSceneCuts}
+                            className="h-7 rounded-md text-[11.5px] font-medium oc-btn-secondary disabled:opacity-40"
+                            title="Split clip automatically at every camera cut (FFmpeg scdet)"
+                          >
+                            {detectingScenes ? 'Scanning...' : sceneNotice || 'Detect Scenes'}
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={!selectedClipAsset.has_audio || selectedClip.muted}
+                            onClick={handleDetachAudio}
+                            className="h-7 rounded-md text-[11.5px] font-medium oc-btn-secondary disabled:opacity-35"
+                            title="Extract audio onto A1 track and mute video clip"
+                          >
+                            Detach Audio
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-1.5">
                         <button
                           type="button"
                           onClick={handleSplitAtPlayhead}
-                          className="flex-1 h-7 rounded text-[11px] font-medium oc-btn-secondary"
+                          className="h-7 rounded-md text-xs font-medium oc-btn-secondary"
                         >
-                          Split (Ctrl+B)
+                          Split Clip
                         </button>
                         <button
                           type="button"
                           onClick={handleDeleteSelected}
-                          className="h-7 px-3 rounded text-[11px] font-medium border border-rose-500/30 text-rose-300 hover:bg-rose-500/10"
+                          className="h-7 rounded-md text-xs font-medium border border-rose-500/25 text-rose-400 hover:bg-rose-500/10"
                         >
                           Delete
                         </button>
@@ -2068,15 +3079,15 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
                   </>
                 ) : (
                   <div className="space-y-4">
-                    <div className="space-y-2 text-xs">
+                    <div className="space-y-2">
                       <div className="flex justify-between">
-                        <span style={{ color: 'var(--oc-muted)' }}>Aspect & Framing</span>
+                        <span style={{ color: 'var(--oc-muted)' }}>Canvas</span>
                         <span className="font-mono">
-                          {project.aspect_ratio} ({project.framing_mode})
+                          {project.aspect_ratio} · {project.framing_mode}
                         </span>
                       </div>
                       <div className="flex justify-between">
-                        <span style={{ color: 'var(--oc-muted)' }}>Timeline Duration</span>
+                        <span style={{ color: 'var(--oc-muted)' }}>Duration</span>
                         <span className="font-mono tabular-nums">
                           {formatTimecode(sequenceDuration)}
                         </span>
@@ -2086,53 +3097,72 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
                         <span className="font-mono tabular-nums">{project.clips.length}</span>
                       </div>
                       <div className="flex justify-between">
-                        <span style={{ color: 'var(--oc-muted)' }}>T1 Motion Titles</span>
-                        <span className="font-mono tabular-nums">{project.titles.length}</span>
+                        <span style={{ color: 'var(--oc-muted)' }}>Markers</span>
+                        <span className="font-mono tabular-nums">
+                          {project.markers?.length || 0}
+                        </span>
                       </div>
                       <div className="flex justify-between">
-                        <span style={{ color: 'var(--oc-muted)' }}>SUB Captions</span>
-                        <span className="font-mono tabular-nums">{project.subtitles.length}</span>
+                        <span style={{ color: 'var(--oc-muted)' }}>Titles / Captions</span>
+                        <span className="font-mono tabular-nums">
+                          {project.titles.length} / {project.subtitles.length}
+                        </span>
                       </div>
                     </div>
 
                     <div
                       style={{ borderTop: '1px solid var(--oc-border)' }}
-                      className="pt-3 space-y-1.5"
+                      className="pt-3 space-y-2.5"
                     >
-                      <div
-                        style={{ color: 'var(--oc-muted)' }}
-                        className="text-[10px] font-mono uppercase tracking-[0.1em] mb-2"
-                      >
-                        Studio Modules
-                      </div>
+                      <Switch
+                        checked={Boolean(project.auto_duck_music)}
+                        onChange={(v) => commitProjectChange((p) => ({ ...p, auto_duck_music: v }))}
+                        label="Auto-duck A1 music under voice"
+                        description="Sidechain ducks music whenever VO/V1 speaks"
+                      />
+                    </div>
+
+                    <div
+                      style={{ borderTop: '1px solid var(--oc-border)' }}
+                      className="pt-3.5 space-y-1.5"
+                    >
                       <button
                         type="button"
-                        onClick={() => setRightTab('titles')}
-                        className="w-full h-7 px-2.5 rounded text-left text-[11px] font-medium oc-btn-secondary"
+                        onClick={() => handleAddTitle('headline')}
+                        className="w-full h-7 px-2.5 rounded-md text-left text-xs font-medium oc-btn-secondary"
                       >
-                        Motion Titles & Lower-Thirds (T1)
+                        Add Title Overlay
                       </button>
                       <button
                         type="button"
-                        onClick={() => setRightTab('filters')}
-                        className="w-full h-7 px-2.5 rounded text-left text-[11px] font-medium oc-btn-secondary"
+                        onClick={handleAddMarker}
+                        className="w-full h-7 px-2.5 rounded-md text-left text-xs font-medium oc-btn-secondary"
                       >
-                        Color Grading & Fade Transitions
+                        Drop Timeline Marker (M)
                       </button>
                       <button
                         type="button"
                         onClick={() => setRightTab('audio')}
-                        className="w-full h-7 px-2.5 rounded text-left text-[11px] font-medium oc-btn-secondary"
+                        className="w-full h-7 px-2.5 rounded-md text-left text-xs font-medium oc-btn-secondary"
                       >
-                        Voiceover Recorder & Demucs AI Split
+                        Record Voiceover / Separate Stems
                       </button>
                       <button
                         type="button"
                         onClick={() => setRightTab('captions')}
-                        className="w-full h-7 px-2.5 rounded text-left text-[11px] font-medium oc-btn-secondary"
+                        className="w-full h-7 px-2.5 rounded-md text-left text-xs font-medium oc-btn-secondary"
                       >
-                        Auto-Subtitles (faster-whisper)
+                        Generate Auto-Captions
                       </button>
+                      {onOpenDjPlace && (
+                        <button
+                          type="button"
+                          onClick={onOpenDjPlace}
+                          className="w-full h-7 px-2.5 rounded-md text-left text-xs font-medium oc-btn-secondary text-cyan-400"
+                        >
+                          Open DJ Place · Dual-Deck Mixer
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}
@@ -2142,17 +3172,24 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
         </section>
       </div>
 
-      {/* Lower Multi-Track NLE Timeline Dock */}
+      {/* Multi-Track Timeline */}
       <TimelinePanel
         clips={project.clips}
         titles={project.titles}
         subtitles={project.subtitles}
+        markers={project.markers || []}
         assetsById={assetsById}
         playhead={playhead}
         isPlaying={isPlaying}
         sequenceDuration={sequenceDuration}
         selectedClipId={selectedClipId}
         selectedTitleId={selectedTitleId}
+        freezingFrame={freezingFrame}
+        inPointSec={project.in_point_sec ?? null}
+        outPointSec={project.out_point_sec ?? null}
+        onSetInPoint={handleSetInPoint}
+        onSetOutPoint={handleSetOutPoint}
+        onClearInOut={handleClearInOut}
         onSelectClip={(cid) => {
           setSelectedClipId(cid);
           if (cid && rightTab === 'titles') setRightTab('inspector');
@@ -2167,6 +3204,10 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
         }}
         onTogglePlay={handleTogglePlay}
         onSplitAtPlayhead={handleSplitAtPlayhead}
+        onFreezeFrame={handleFreezeFrameAtPlayhead}
+        onCloseGaps={handleCloseGaps}
+        onAddMarker={handleAddMarker}
+        onRemoveMarker={handleRemoveMarker}
         onDeleteSelected={handleDeleteSelected}
         onDuplicateSelected={handleDuplicateSelected}
         onUpdateClip={updateClip}
@@ -2177,7 +3218,6 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
         }}
       />
 
-      {/* Multi-Format Hardware-Accelerated Export Modal */}
       <ExportModal
         isOpen={exportModalOpen}
         onClose={() => setExportModalOpen(false)}
@@ -2191,6 +3231,9 @@ export const EditorStudio: React.FC<EditorStudioProps> = ({
         subtitleStyle={project.subtitle_style}
         defaultBurnSubtitles={project.burn_subtitles}
         defaultNormalizeLoudness={project.normalize_loudness}
+        defaultAutoDuckMusic={Boolean(project.auto_duck_music)}
+        inPointSec={project.in_point_sec ?? null}
+        outPointSec={project.out_point_sec ?? null}
         systemStatus={systemStatus}
         activeExportTask={activeExportTask}
         onExportStarted={(task) => {
