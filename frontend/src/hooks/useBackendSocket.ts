@@ -5,6 +5,7 @@ import type {
   DownloadTask,
   ExportTask,
   MediaAsset,
+  ToolkitTask,
   TranscribeTask,
 } from '../types';
 
@@ -13,7 +14,12 @@ interface UseBackendSocketOptions {
   onExportUpdate: (task: ExportTask) => void;
   onTranscribeUpdate?: (task: TranscribeTask) => void;
   onAudioSepUpdate?: (task: AudioSeparateTask) => void;
-  onSnapshot: (tasks: DownloadTask[], exportsList: ExportTask[]) => void;
+  onToolkitUpdate?: (task: ToolkitTask) => void;
+  onSnapshot: (
+    tasks: DownloadTask[],
+    exportsList: ExportTask[],
+    toolkitTasks: ToolkitTask[]
+  ) => void;
   onMediaAssetAdded: (asset: MediaAsset) => void;
   onMediaAssetRemoved: (assetId: string) => void;
   onConnected?: () => void;
@@ -24,6 +30,7 @@ export function useBackendSocket({
   onExportUpdate,
   onTranscribeUpdate,
   onAudioSepUpdate,
+  onToolkitUpdate,
   onSnapshot,
   onMediaAssetAdded,
   onMediaAssetRemoved,
@@ -35,6 +42,7 @@ export function useBackendSocket({
     onExportUpdate,
     onTranscribeUpdate,
     onAudioSepUpdate,
+    onToolkitUpdate,
     onSnapshot,
     onMediaAssetAdded,
     onMediaAssetRemoved,
@@ -47,6 +55,7 @@ export function useBackendSocket({
       onExportUpdate,
       onTranscribeUpdate,
       onAudioSepUpdate,
+      onToolkitUpdate,
       onSnapshot,
       onMediaAssetAdded,
       onMediaAssetRemoved,
@@ -86,7 +95,8 @@ export function useBackendSocket({
           if (payload.type === 'snapshot') {
             callbacksRef.current.onSnapshot(
               Array.isArray(payload.tasks) ? (payload.tasks as DownloadTask[]) : [],
-              Array.isArray(payload.exports) ? (payload.exports as ExportTask[]) : []
+              Array.isArray(payload.exports) ? (payload.exports as ExportTask[]) : [],
+              Array.isArray(payload.toolkit_tasks) ? (payload.toolkit_tasks as ToolkitTask[]) : []
             );
           } else if (payload.type === 'download_task' && payload.task) {
             callbacksRef.current.onTaskUpdate(payload.task as DownloadTask);
@@ -96,6 +106,8 @@ export function useBackendSocket({
             callbacksRef.current.onTranscribeUpdate?.(payload.task as TranscribeTask);
           } else if (payload.type === 'audio_sep_task' && payload.task) {
             callbacksRef.current.onAudioSepUpdate?.(payload.task as AudioSeparateTask);
+          } else if (payload.type === 'toolkit_task' && payload.task) {
+            callbacksRef.current.onToolkitUpdate?.(payload.task as ToolkitTask);
           } else if (payload.type === 'media_bin_updated' && payload.asset) {
             callbacksRef.current.onMediaAssetAdded(payload.asset as MediaAsset);
           } else if (payload.type === 'media_bin_removed' && payload.asset_id) {
