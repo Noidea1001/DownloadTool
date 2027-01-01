@@ -3,38 +3,46 @@
 @tailwind utilities;
 
 :root {
-  --oc-bg: #0e1015;
+  --oc-accent: #3b82f6;
+  --oc-accent-hover: #2563eb;
+  --oc-accent-soft: rgba(59, 130, 246, 0.14);
+  --oc-accent-ring: rgba(59, 130, 246, 0.32);
+
+  --oc-bg: #0f1115;
   --oc-surface: #16181d;
-  --oc-elevated: #1d1f24;
-  --oc-input: #090b10;
+  --oc-elevated: #1c1e24;
+  --oc-input: #0b0d11;
   --oc-text: #f1f5f9;
   --oc-muted: #94a3b8;
   --oc-subtle: #64748b;
-  --oc-border: rgba(255, 255, 255, 0.08);
-  --oc-border-strong: rgba(255, 255, 255, 0.15);
-  --oc-hover: rgba(255, 255, 255, 0.05);
-  --oc-active: rgba(255, 255, 255, 0.09);
+  --oc-border: rgba(255, 255, 255, 0.075);
+  --oc-border-strong: rgba(255, 255, 255, 0.14);
+  --oc-hover: rgba(255, 255, 255, 0.04);
+  --oc-active: rgba(255, 255, 255, 0.075);
+  --oc-grid: rgba(255, 255, 255, 0.03);
 
-  --oc-navbar: #13161e;
+  --oc-navbar: #14171d;
   --oc-navbar-text: #f1f5f9;
   --oc-navbar-muted: #94a3b8;
-  --oc-navbar-border: rgba(255, 255, 255, 0.08);
-  --oc-navbar-hover: rgba(255, 255, 255, 0.05);
+  --oc-navbar-border: rgba(255, 255, 255, 0.075);
+  --oc-navbar-hover: rgba(255, 255, 255, 0.04);
 
-  --oc-sidebar: #11131a;
+  --oc-sidebar: #12151a;
   --oc-sidebar-text: #f1f5f9;
   --oc-sidebar-muted: #94a3b8;
   --oc-sidebar-subtle: #64748b;
-  --oc-sidebar-border: rgba(255, 255, 255, 0.08);
-  --oc-sidebar-hover: rgba(255, 255, 255, 0.05);
-  --oc-sidebar-active: rgba(255, 255, 255, 0.09);
+  --oc-sidebar-border: rgba(255, 255, 255, 0.075);
+  --oc-sidebar-hover: rgba(255, 255, 255, 0.04);
+  --oc-sidebar-active: rgba(255, 255, 255, 0.075);
 }
 
 @layer base {
   body {
     background-color: var(--oc-bg);
     color: var(--oc-text);
+    font-family: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    letter-spacing: -0.008em;
   }
 
   * {
@@ -43,8 +51,8 @@
   }
 
   *::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: 5px;
+    height: 5px;
   }
 
   *::-webkit-scrollbar-track {
@@ -53,7 +61,35 @@
 
   *::-webkit-scrollbar-thumb {
     background: var(--oc-border-strong);
-    border-radius: 3px;
+    border-radius: 9999px;
+  }
+
+  /* Sleek Studio Range Sliders */
+  input[type='range'] {
+    -webkit-appearance: none;
+    appearance: none;
+    height: 4px;
+    border-radius: 9999px;
+    background: var(--oc-border-strong);
+    outline: none;
+    cursor: pointer;
+  }
+
+  input[type='range']::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 12px;
+    height: 12px;
+    border-radius: 9999px;
+    background: var(--oc-text);
+    border: 2px solid var(--oc-accent);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+    transition: transform 120ms ease, box-shadow 120ms ease;
+  }
+
+  input[type='range']::-webkit-slider-thumb:hover {
+    transform: scale(1.12);
+    box-shadow: 0 0 0 3px var(--oc-accent-soft);
   }
 }
 
@@ -72,24 +108,38 @@
     background-color: var(--oc-input);
     border: 1px solid var(--oc-border);
     color: var(--oc-text);
-    transition: border-color 140ms ease, box-shadow 140ms ease;
+    transition: border-color 130ms ease, box-shadow 130ms ease;
   }
 
   .oc-input::placeholder {
     color: var(--oc-subtle);
   }
 
+  .oc-input:hover:not(:disabled):not(:focus) {
+    border-color: var(--oc-border-strong);
+  }
+
   .oc-input:focus {
     outline: none;
-    border-color: #38bdf8;
-    box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25);
+    border-color: var(--oc-accent);
+    box-shadow: 0 0 0 2px var(--oc-accent-soft);
+  }
+
+  /* Custom select dropdown with subtle geometric chevron */
+  select.oc-input {
+    -webkit-appearance: none;
+    appearance: none;
+    padding-right: 1.75rem;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.5rem center;
   }
 
   .oc-btn-secondary {
     background-color: var(--oc-elevated);
     border: 1px solid var(--oc-border);
     color: var(--oc-text);
-    transition: background-color 140ms ease, border-color 140ms ease;
+    transition: background-color 120ms ease, border-color 120ms ease;
   }
 
   .oc-btn-secondary:hover:not(:disabled) {
@@ -97,15 +147,93 @@
     border-color: var(--oc-border-strong);
   }
 
+  .oc-btn-ghost {
+    background-color: transparent;
+    border: 1px solid transparent;
+    color: var(--oc-muted);
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+
+  .oc-btn-ghost:hover:not(:disabled) {
+    background-color: var(--oc-hover);
+    color: var(--oc-text);
+  }
+
   .oc-btn-primary {
-    background-color: #0284c7;
-    border: 1px solid #0ea5e9;
+    background-color: var(--oc-accent);
+    border: 1px solid transparent;
     color: #ffffff;
-    transition: background-color 140ms ease;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    transition: background-color 120ms ease, opacity 120ms ease;
   }
 
   .oc-btn-primary:hover:not(:disabled) {
-    background-color: #0369a1;
+    background-color: var(--oc-accent-hover);
+  }
+
+  /* Recessed Segmented Pill Group */
+  .oc-segmented {
+    background-color: var(--oc-input);
+    border: 1px solid var(--oc-border);
+    padding: 2px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .oc-segmented-item {
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--oc-muted);
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+
+  .oc-segmented-item[data-active='true'] {
+    background-color: var(--oc-elevated);
+    color: var(--oc-text);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+  }
+
+  /* Sleek Studio Pill Switch */
+  .oc-switch {
+    position: relative;
+    display: inline-flex;
+    width: 30px;
+    height: 17px;
+    flex-shrink: 0;
+    border-radius: 9999px;
+    background-color: var(--oc-border-strong);
+    transition: background-color 140ms ease;
+    cursor: pointer;
+  }
+
+  .oc-switch[data-checked='true'] {
+    background-color: var(--oc-accent);
+  }
+
+  .oc-switch-thumb {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 13px;
+    height: 13px;
+    border-radius: 9999px;
+    background-color: #ffffff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+    transition: transform 140ms ease;
+  }
+
+  .oc-switch[data-checked='true'] .oc-switch-thumb {
+    transform: translateX(13px);
+  }
+
+  /* Subtle Timeline Grid Canvas */
+  .oc-timeline-grid {
+    background-color: var(--oc-bg);
+    background-image: linear-gradient(to right, var(--oc-grid) 1px, transparent 1px);
+    background-size: 64px 100%;
   }
 
   .app-drag-region {
