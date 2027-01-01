@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { UIThemeSettings } from '../types';
 
-const STORAGE_KEY = 'omnicut.ui.theme.v1';
+const STORAGE_KEY = 'omnicut.ui.theme.v2';
 
 export interface ThemePreset {
   id: string;
@@ -11,75 +11,83 @@ export interface ThemePreset {
 }
 
 export const DEFAULT_THEME: UIThemeSettings = {
-  bgColor: '#0e1015',
-  navbarColor: '#13161e',
-  sidebarColor: '#11131a',
+  bgColor: '#0f1115',
+  navbarColor: '#14171d',
+  sidebarColor: '#12151a',
+  accentColor: '#3b82f6',
 };
 
 export const THEME_PRESETS: ThemePreset[] = [
   {
-    id: 'resolve-obsidian',
-    name: 'Resolve Obsidian',
-    description: 'Neutral dark grading suite with subtle cool separation',
+    id: 'studio-obsidian',
+    name: 'Studio Obsidian',
+    description: 'Balanced dark workstation palette with cobalt accent',
     colors: {
-      bgColor: '#0e1015',
-      navbarColor: '#13161e',
-      sidebarColor: '#11131a',
+      bgColor: '#0f1115',
+      navbarColor: '#14171d',
+      sidebarColor: '#12151a',
+      accentColor: '#3b82f6',
     },
   },
   {
-    id: 'carbon-studio',
-    name: 'Carbon Neutral',
-    description: 'Pure neutral monochrome studio grays without color cast',
+    id: 'linear-zinc',
+    name: 'Linear Zinc',
+    description: 'Pure neutral monochrome grays with crisp indigo accent',
     colors: {
-      bgColor: '#121214',
+      bgColor: '#111113',
       navbarColor: '#18181b',
-      sidebarColor: '#151518',
+      sidebarColor: '#141417',
+      accentColor: '#6366f1',
     },
   },
   {
-    id: 'graphite-pro',
-    name: 'Graphite Workstation',
-    description: 'Mid-tone charcoal preferred for brightly lit rooms',
+    id: 'davinci-graphite',
+    name: 'Resolve Graphite',
+    description: 'Mid-tone charcoal preferred for long editing sessions',
     colors: {
-      bgColor: '#181b22',
-      navbarColor: '#1f232d',
-      sidebarColor: '#1b1f27',
+      bgColor: '#17191e',
+      navbarColor: '#1e2128',
+      sidebarColor: '#1a1d23',
+      accentColor: '#0ea5e9',
     },
   },
   {
-    id: 'midnight-slate',
-    name: 'Midnight Slate',
-    description: 'Deep broadcast slate blue hierarchy',
+    id: 'oled-reference',
+    name: 'OLED Pitch',
+    description: 'Deep reference black for high-contrast color review',
     colors: {
-      bgColor: '#0b101b',
-      navbarColor: '#101726',
-      sidebarColor: '#0e1422',
+      bgColor: '#08090b',
+      navbarColor: '#0e1014',
+      sidebarColor: '#0b0d10',
+      accentColor: '#22c55e',
     },
   },
   {
-    id: 'oled-black',
-    name: 'Reference Pitch',
-    description: 'True black background for HDR and high-contrast video review',
+    id: 'nordic-slate',
+    name: 'Nordic Slate',
+    description: 'Subtle cool architectural slate hierarchy',
     colors: {
-      bgColor: '#050608',
-      navbarColor: '#0c0e12',
-      sidebarColor: '#090b0e',
+      bgColor: '#0d121c',
+      navbarColor: '#121826',
+      sidebarColor: '#101521',
+      accentColor: '#38bdf8',
     },
   },
   {
     id: 'daylight-paper',
-    name: 'Daylight Studio',
-    description: 'Clean high-clarity light architectural theme',
+    name: 'Daylight Minimal',
+    description: 'Clean light editorial workstation for bright studios',
     colors: {
-      bgColor: '#f4f5f7',
+      bgColor: '#f6f7f9',
       navbarColor: '#ffffff',
-      sidebarColor: '#eceef2',
+      sidebarColor: '#eff1f5',
+      accentColor: '#2563eb',
     },
   },
 ];
 
-function normalizeHex(hex: string, fallback: string): string {
+function normalizeHex(hex: string | undefined, fallback: string): string {
+  if (!hex) return fallback;
   const cleaned = hex.trim();
   if (/^#[0-9a-fA-F]{6}$/.test(cleaned)) {
     return cleaned.toLowerCase();
@@ -94,7 +102,7 @@ function normalizeHex(hex: string, fallback: string): string {
 }
 
 function hexToRgb(hex: string): { r: number; g: number; b: number } {
-  const valid = normalizeHex(hex, '#0e1015');
+  const valid = normalizeHex(hex, '#0f1115');
   return {
     r: parseInt(valid.slice(1, 3), 16),
     g: parseInt(valid.slice(3, 5), 16),
@@ -127,34 +135,30 @@ function zoneTokens(hex: string) {
   const isLight = lum > 0.42;
   return {
     isLight,
-    text: isLight ? '#111827' : '#f1f5f9',
-    muted: isLight ? '#4b5563' : '#94a3b8',
-    subtle: isLight ? '#6b7280' : '#64748b',
-    border: isLight ? 'rgba(15, 23, 42, 0.11)' : 'rgba(255, 255, 255, 0.08)',
-    borderStrong: isLight ? 'rgba(15, 23, 42, 0.20)' : 'rgba(255, 255, 255, 0.15)',
-    surface: isLight ? shiftColor(hex, 10) : shiftColor(hex, 8),
-    elevated: isLight ? shiftColor(hex, -8) : shiftColor(hex, 15),
-    input: isLight ? '#ffffff' : shiftColor(hex, -5),
-    hover: isLight ? 'rgba(15, 23, 42, 0.05)' : 'rgba(255, 255, 255, 0.05)',
-    active: isLight ? 'rgba(15, 23, 42, 0.09)' : 'rgba(255, 255, 255, 0.09)',
+    text: isLight ? '#0f172a' : '#f1f5f9',
+    muted: isLight ? '#475569' : '#94a3b8',
+    subtle: isLight ? '#64748b' : '#64748b',
+    border: isLight ? 'rgba(15, 23, 42, 0.09)' : 'rgba(255, 255, 255, 0.075)',
+    borderStrong: isLight ? 'rgba(15, 23, 42, 0.16)' : 'rgba(255, 255, 255, 0.14)',
+    surface: isLight ? '#ffffff' : shiftColor(hex, 7),
+    elevated: isLight ? shiftColor(hex, -7) : shiftColor(hex, 13),
+    input: isLight ? '#ffffff' : shiftColor(hex, -4),
+    hover: isLight ? 'rgba(15, 23, 42, 0.04)' : 'rgba(255, 255, 255, 0.04)',
+    active: isLight ? 'rgba(15, 23, 42, 0.07)' : 'rgba(255, 255, 255, 0.075)',
+    gridLine: isLight ? 'rgba(15, 23, 42, 0.04)' : 'rgba(255, 255, 255, 0.03)',
   };
 }
 
 function loadInitialTheme(): UIThemeSettings {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem('omnicut.ui.theme.v1');
     if (!raw) return DEFAULT_THEME;
     const parsed = JSON.parse(raw) as Partial<UIThemeSettings>;
     return {
-      bgColor: normalizeHex(parsed.bgColor || DEFAULT_THEME.bgColor, DEFAULT_THEME.bgColor),
-      navbarColor: normalizeHex(
-        parsed.navbarColor || DEFAULT_THEME.navbarColor,
-        DEFAULT_THEME.navbarColor
-      ),
-      sidebarColor: normalizeHex(
-        parsed.sidebarColor || DEFAULT_THEME.sidebarColor,
-        DEFAULT_THEME.sidebarColor
-      ),
+      bgColor: normalizeHex(parsed.bgColor, DEFAULT_THEME.bgColor),
+      navbarColor: normalizeHex(parsed.navbarColor, DEFAULT_THEME.navbarColor),
+      sidebarColor: normalizeHex(parsed.sidebarColor, DEFAULT_THEME.sidebarColor),
+      accentColor: normalizeHex(parsed.accentColor, DEFAULT_THEME.accentColor),
     };
   } catch {
     return DEFAULT_THEME;
@@ -168,17 +172,31 @@ export function useThemeSettings() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(theme));
     } catch {
-      // ignore storage quota errors
+      // ignore
     }
 
     const bg = zoneTokens(theme.bgColor);
     const nav = zoneTokens(theme.navbarColor);
     const side = zoneTokens(theme.sidebarColor);
+    const accRgb = hexToRgb(theme.accentColor);
+    const accHover = shiftColor(theme.accentColor, -14);
 
     const root = document.documentElement;
     root.style.setProperty('color-scheme', bg.isLight ? 'light' : 'dark');
 
-    // Main Workspace Canvas Variables
+    // Accent Tokens
+    root.style.setProperty('--oc-accent', theme.accentColor);
+    root.style.setProperty('--oc-accent-hover', accHover);
+    root.style.setProperty(
+      '--oc-accent-soft',
+      `rgba(${accRgb.r}, ${accRgb.g}, ${accRgb.b}, 0.14)`
+    );
+    root.style.setProperty(
+      '--oc-accent-ring',
+      `rgba(${accRgb.r}, ${accRgb.g}, ${accRgb.b}, 0.32)`
+    );
+
+    // Main Canvas Tokens
     root.style.setProperty('--oc-bg', theme.bgColor);
     root.style.setProperty('--oc-surface', bg.surface);
     root.style.setProperty('--oc-elevated', bg.elevated);
@@ -190,15 +208,16 @@ export function useThemeSettings() {
     root.style.setProperty('--oc-border-strong', bg.borderStrong);
     root.style.setProperty('--oc-hover', bg.hover);
     root.style.setProperty('--oc-active', bg.active);
+    root.style.setProperty('--oc-grid', bg.gridLine);
 
-    // Navbar Variables
+    // Navbar Tokens
     root.style.setProperty('--oc-navbar', theme.navbarColor);
     root.style.setProperty('--oc-navbar-text', nav.text);
     root.style.setProperty('--oc-navbar-muted', nav.muted);
     root.style.setProperty('--oc-navbar-border', nav.border);
     root.style.setProperty('--oc-navbar-hover', nav.hover);
 
-    // Sidebar Variables
+    // Sidebar Tokens
     root.style.setProperty('--oc-sidebar', theme.sidebarColor);
     root.style.setProperty('--oc-sidebar-text', side.text);
     root.style.setProperty('--oc-sidebar-muted', side.muted);
@@ -207,7 +226,6 @@ export function useThemeSettings() {
     root.style.setProperty('--oc-sidebar-hover', side.hover);
     root.style.setProperty('--oc-sidebar-active', side.active);
 
-    // Sync Electron Windows caption overlay with Navbar Color
     if (window.omnicutDesktop?.isElectron && window.omnicutDesktop.setTitleBarOverlay) {
       window.omnicutDesktop.setTitleBarOverlay({
         color: theme.navbarColor,
@@ -229,6 +247,7 @@ export function useThemeSettings() {
       bgColor: normalizeHex(colors.bgColor, DEFAULT_THEME.bgColor),
       navbarColor: normalizeHex(colors.navbarColor, DEFAULT_THEME.navbarColor),
       sidebarColor: normalizeHex(colors.sidebarColor, DEFAULT_THEME.sidebarColor),
+      accentColor: normalizeHex(colors.accentColor, DEFAULT_THEME.accentColor),
     });
   }, []);
 
