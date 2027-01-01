@@ -14,6 +14,7 @@ import type {
   TitleOverlay,
 } from '../types';
 import { formatTimecode } from '../utils/formatters';
+import { Switch } from './Switch';
 
 interface ExportModalProps {
   isOpen: boolean;
@@ -28,6 +29,9 @@ interface ExportModalProps {
   subtitleStyle: SubtitleStyle;
   defaultBurnSubtitles: boolean;
   defaultNormalizeLoudness: boolean;
+  defaultAutoDuckMusic?: boolean;
+  inPointSec?: number | null;
+  outPointSec?: number | null;
   systemStatus: SystemStatus | null;
   activeExportTask: ExportTask | null;
   onExportStarted: (task: ExportTask) => void;
@@ -41,12 +45,12 @@ function getDimensionsLabel(aspect: AspectRatio, res: ExportResolution): string 
   return `${base}×${base}`;
 }
 
-const FORMAT_OPTIONS: Array<{ id: ExportFormat; label: string; sub: string }> = [
-  { id: 'mp4_h264', label: 'MP4 (H.264)', sub: 'Universal Video' },
-  { id: 'mp4_hevc', label: 'MP4 (HEVC)', sub: 'High Efficiency' },
-  { id: 'gif', label: 'Animated GIF', sub: '256-Color Palette' },
-  { id: 'mp3', label: 'MP3 Audio', sub: '320 kbps Stereo' },
-  { id: 'wav', label: 'WAV Master', sub: '48kHz 16-bit PCM' },
+const FORMAT_OPTIONS: Array<{ id: ExportFormat; label: string }> = [
+  { id: 'mp4_h264', label: 'H.264 MP4' },
+  { id: 'mp4_hevc', label: 'HEVC MP4' },
+  { id: 'gif', label: 'GIF' },
+  { id: 'mp3', label: 'MP3' },
+  { id: 'wav', label: 'WAV' },
 ];
 
 export const ExportModal: React.FC<ExportModalProps> = ({
@@ -62,6 +66,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   subtitleStyle,
   defaultBurnSubtitles,
   defaultNormalizeLoudness,
+  defaultAutoDuckMusic = false,
+  inPointSec = null,
+  outPointSec = null,
   systemStatus,
   activeExportTask,
   onExportStarted,
@@ -73,6 +80,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [fps, setFps] = useState<30 | 60>(defaultFps);
   const [burnSubs, setBurnSubs] = useState<boolean>(defaultBurnSubtitles);
   const [normalizeLoudness, setNormalizeLoudness] = useState<boolean>(defaultNormalizeLoudness);
+  const [autoDuckMusic, setAutoDuckMusic] = useState<boolean>(defaultAutoDuckMusic);
+  const [exportRangeOnly, setExportRangeOnly] = useState<boolean>(
+    inPointSec !== null || outPointSec !== null
+  );
   const [outputDir, setOutputDir] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -83,7 +94,18 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     setFps(defaultFps);
     setBurnSubs(defaultBurnSubtitles);
     setNormalizeLoudness(defaultNormalizeLoudness);
-  }, [projectName, defaultFps, defaultBurnSubtitles, defaultNormalizeLoudness, isOpen]);
+    setAutoDuckMusic(defaultAutoDuckMusic);
+    setExportRangeOnly(inPointSec !== null || outPointSec !== null);
+  }, [
+    projectName,
+    defaultFps,
+    defaultBurnSubtitles,
+    defaultNormalizeLoudness,
+    defaultAutoDuckMusic,
+    inPointSec,
+    outPointSec,
+    isOpen,
+  ]);
 
   useEffect(() => {
     if (systemStatus?.exports_dir && !outputDir) {
@@ -124,6 +146,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         subtitle_style: subtitleStyle,
         burn_subtitles: burnSubs && subtitles.length > 0,
         normalize_loudness: normalizeLoudness,
+        auto_duck_music: autoDuckMusic,
+        range_start_sec: exportRangeOnly ? inPointSec ?? 0 : null,
+        range_end_sec: exportRangeOnly ? outPointSec ?? null : null,
       });
       onExportStarted(task);
     } catch (err) {
@@ -155,180 +180,144 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-      <div className="oc-panel rounded-lg w-full max-w-xl overflow-hidden shadow-2xl">
+    <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="oc-panel rounded-xl w-full max-w-lg overflow-hidden shadow-2xl">
         {/* Header */}
         <div
           style={{ borderBottom: '1px solid var(--oc-border)' }}
           className="h-12 px-5 flex items-center justify-between"
         >
-          <div className="text-xs font-mono uppercase tracking-[0.12em] font-semibold">
-            Render & Master Sequence
-          </div>
+          <div className="text-sm font-semibold">Export Sequence</div>
           <button
             type="button"
             disabled={isRendering}
             onClick={onClose}
-            style={{ color: 'var(--oc-muted)' }}
-            className="text-xs hover:opacity-80 disabled:opacity-30"
+            className="h-7 px-2.5 rounded-md text-xs oc-btn-ghost disabled:opacity-30"
           >
             Close
           </button>
         </div>
 
         {/* Body */}
-        <div className="p-5 space-y-4">
-          {/* Multi-Format Selector */}
-          <div>
-            <label
-              style={{ color: 'var(--oc-muted)' }}
-              className="block text-[10px] font-mono uppercase tracking-[0.1em] mb-1.5"
-            >
-              Delivery Format
-            </label>
-            <div className="grid grid-cols-5 gap-1.5">
-              {FORMAT_OPTIONS.map((fmt) => {
-                const active = exportFormat === fmt.id;
-                return (
-                  <button
-                    key={fmt.id}
-                    type="button"
-                    disabled={isRendering}
-                    onClick={() => setExportFormat(fmt.id)}
-                    style={{
-                      borderColor: active ? '#38bdf8' : 'var(--oc-border)',
-                      backgroundColor: active ? 'var(--oc-active)' : 'var(--oc-elevated)',
-                    }}
-                    className="p-2 rounded border text-left transition-colors disabled:opacity-50"
-                  >
-                    <div className="text-[11px] font-semibold truncate">{fmt.label}</div>
-                    <div style={{ color: 'var(--oc-muted)' }} className="text-[9px] truncate mt-0.5">
-                      {fmt.sub}
-                    </div>
-                  </button>
-                );
-              })}
+        <div className="p-5 space-y-4 text-xs">
+          {/* Format Bar */}
+          <div className="space-y-1.5">
+            <span style={{ color: 'var(--oc-muted)' }} className="block text-xs font-medium">
+              Format
+            </span>
+            <div className="oc-segmented w-full grid grid-cols-5">
+              {FORMAT_OPTIONS.map((fmt) => (
+                <button
+                  key={fmt.id}
+                  type="button"
+                  disabled={isRendering}
+                  data-active={exportFormat === fmt.id}
+                  onClick={() => setExportFormat(fmt.id)}
+                  className="oc-segmented-item h-7 text-center"
+                >
+                  {fmt.label}
+                </button>
+              ))}
             </div>
           </div>
 
-          <div>
-            <label
-              style={{ color: 'var(--oc-muted)' }}
-              className="block text-[10px] font-mono uppercase tracking-[0.1em] mb-1.5"
-            >
-              Output Filename Prefix
-            </label>
+          {/* Filename */}
+          <div className="flex items-center justify-between gap-4">
+            <span style={{ color: 'var(--oc-muted)' }} className="text-xs font-medium shrink-0">
+              File Prefix
+            </span>
             <input
               type="text"
               disabled={isRendering}
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="w-full h-9 px-3 rounded text-xs font-mono oc-input disabled:opacity-50"
+              className="w-64 h-8 px-2.5 rounded-md text-xs font-mono oc-input disabled:opacity-50"
             />
           </div>
 
+          {/* Resolution & FPS */}
           {!isAudioOnly && (
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label
-                  style={{ color: 'var(--oc-muted)' }}
-                  className="block text-[10px] font-mono uppercase tracking-[0.1em] mb-1.5"
-                >
-                  Resolution ({aspectRatio})
-                </label>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(['720p', '1080p', '4k'] as const).map((res) => {
-                    const active = resolution === res;
-                    return (
-                      <button
-                        key={res}
-                        type="button"
-                        disabled={isRendering}
-                        onClick={() => setResolution(res)}
-                        style={{
-                          borderColor: active ? '#38bdf8' : 'var(--oc-border)',
-                          backgroundColor: active ? 'var(--oc-active)' : 'var(--oc-elevated)',
-                        }}
-                        className="h-9 rounded border text-xs font-mono uppercase transition-colors disabled:opacity-50"
-                      >
-                        {res}
-                      </button>
-                    );
-                  })}
+            <>
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <span style={{ color: 'var(--oc-muted)' }} className="text-xs font-medium">
+                    Resolution
+                  </span>
+                  <span
+                    style={{ color: 'var(--oc-subtle)' }}
+                    className="block text-[11px] font-mono tabular-nums"
+                  >
+                    {getDimensionsLabel(aspectRatio, resolution)} ({aspectRatio})
+                  </span>
                 </div>
-                <div
-                  style={{ color: 'var(--oc-subtle)' }}
-                  className="text-[10px] font-mono mt-1 tabular-nums"
-                >
-                  Canvas: {getDimensionsLabel(aspectRatio, resolution)} px
+
+                <div className="oc-segmented">
+                  {(['720p', '1080p', '4k'] as const).map((res) => (
+                    <button
+                      key={res}
+                      type="button"
+                      disabled={isRendering}
+                      data-active={resolution === res}
+                      onClick={() => setResolution(res)}
+                      className="oc-segmented-item h-7 px-3 uppercase font-mono"
+                    >
+                      {res}
+                    </button>
+                  ))}
                 </div>
               </div>
 
-              <div>
-                <label
-                  style={{ color: 'var(--oc-muted)' }}
-                  className="block text-[10px] font-mono uppercase tracking-[0.1em] mb-1.5"
-                >
-                  Frame Rate
-                </label>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {([30, 60] as const).map((rate) => {
-                    const active = fps === rate;
-                    return (
-                      <button
-                        key={rate}
-                        type="button"
-                        disabled={isRendering}
-                        onClick={() => setFps(rate)}
-                        style={{
-                          borderColor: active ? '#38bdf8' : 'var(--oc-border)',
-                          backgroundColor: active ? 'var(--oc-active)' : 'var(--oc-elevated)',
-                        }}
-                        className="h-9 rounded border text-xs font-mono transition-colors disabled:opacity-50"
-                      >
-                        {isGif ? `${Math.min(20, rate)} FPS` : `${rate} FPS`}
-                      </button>
-                    );
-                  })}
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <span style={{ color: 'var(--oc-muted)' }} className="text-xs font-medium">
+                    Frame Rate
+                  </span>
+                  <span style={{ color: 'var(--oc-subtle)' }} className="block text-[11px] font-mono">
+                    {isGif
+                      ? 'Lanczos 256-color palette'
+                      : systemStatus?.nvenc_available
+                        ? 'NVIDIA NVENC Hardware GPU'
+                        : 'Software CPU Encoder'}
+                  </span>
                 </div>
-                <div style={{ color: 'var(--oc-subtle)' }} className="text-[10px] font-mono mt-1">
-                  Encoder:{' '}
-                  {isGif
-                    ? 'Lanczos Palette'
-                    : systemStatus?.nvenc_available
-                      ? exportFormat === 'mp4_hevc'
-                        ? 'NVIDIA hevc_nvenc'
-                        : 'NVIDIA h264_nvenc'
-                      : exportFormat === 'mp4_hevc'
-                        ? 'CPU libx265'
-                        : 'CPU libx264'}
+
+                <div className="oc-segmented">
+                  {([30, 60] as const).map((rate) => (
+                    <button
+                      key={rate}
+                      type="button"
+                      disabled={isRendering}
+                      data-active={fps === rate}
+                      onClick={() => setFps(rate)}
+                      className="oc-segmented-item h-7 px-3 font-mono"
+                    >
+                      {isGif ? `${Math.min(20, rate)} fps` : `${rate} fps`}
+                    </button>
+                  ))}
                 </div>
               </div>
-            </div>
+            </>
           )}
 
-          {/* Export Directory */}
-          <div>
-            <label
-              style={{ color: 'var(--oc-muted)' }}
-              className="block text-[10px] font-mono uppercase tracking-[0.1em] mb-1.5"
-            >
-              Export Destination
-            </label>
-            <div className="flex items-center gap-2">
+          {/* Destination */}
+          <div className="flex items-center justify-between gap-3">
+            <span style={{ color: 'var(--oc-muted)' }} className="text-xs font-medium shrink-0">
+              Destination
+            </span>
+            <div className="flex items-center gap-1.5 flex-1 max-w-xs">
               <input
                 type="text"
                 disabled={isRendering}
                 value={outputDir}
                 onChange={(e) => setOutputDir(e.target.value)}
-                className="flex-1 h-8 px-3 rounded text-xs font-mono oc-input disabled:opacity-50"
+                className="flex-1 h-8 px-2.5 rounded-md text-xs font-mono oc-input disabled:opacity-50"
               />
               {window.omnicutDesktop?.isElectron && (
                 <button
                   type="button"
                   disabled={isRendering}
                   onClick={handleBrowseFolder}
-                  className="h-8 px-3 rounded text-xs font-medium oc-btn-secondary disabled:opacity-40"
+                  className="h-8 px-2.5 rounded-md text-xs font-medium oc-btn-secondary disabled:opacity-40"
                 >
                   Browse
                 </button>
@@ -336,71 +325,86 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </div>
           </div>
 
-          {/* Mastering Toggles */}
-          <div className="flex flex-col gap-1.5">
+          {/* Mastering Options */}
+          <div
+            style={{ borderTop: '1px solid var(--oc-border)' }}
+            className="pt-3.5 space-y-2.5"
+          >
+            {(inPointSec !== null || outPointSec !== null) && (
+              <Switch
+                checked={exportRangeOnly}
+                onChange={setExportRangeOnly}
+                disabled={isRendering}
+                label={`Export marked In/Out range only (${formatTimecode(inPointSec ?? 0)} → ${
+                  outPointSec !== null ? formatTimecode(outPointSec) : 'End'
+                })`}
+              />
+            )}
+
             {!isAudioOnly && subtitles.length > 0 && (
-              <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  disabled={isRendering}
-                  checked={burnSubs}
-                  onChange={(e) => setBurnSubs(e.target.checked)}
-                  className="w-3.5 h-3.5 rounded accent-sky-500"
-                />
-                <span className="text-xs">
-                  Burn {subtitles.length} .ass captions into rendered video
-                  {titles.length > 0 ? ` (+ ${titles.length} T1 titles)` : ''}
-                </span>
-              </label>
+              <Switch
+                checked={burnSubs}
+                onChange={setBurnSubs}
+                disabled={isRendering}
+                label={`Burn captions (${subtitles.length} cues)`}
+              />
             )}
 
             {!isGif && (
-              <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-                <input
-                  type="checkbox"
+              <>
+                <Switch
+                  checked={autoDuckMusic}
+                  onChange={setAutoDuckMusic}
                   disabled={isRendering}
-                  checked={normalizeLoudness}
-                  onChange={(e) => setNormalizeLoudness(e.target.checked)}
-                  className="w-3.5 h-3.5 rounded accent-sky-500"
+                  label="Auto-duck A1 music under voiceover (Sidechain)"
                 />
-                <span className="text-xs">
-                  Broadcast loudness normalization (-14 LUFS EBU R128)
-                </span>
-              </label>
+                <Switch
+                  checked={normalizeLoudness}
+                  onChange={setNormalizeLoudness}
+                  disabled={isRendering}
+                  label="Normalize loudness (-14 LUFS)"
+                />
+              </>
             )}
           </div>
 
           {error && (
-            <div className="p-2.5 rounded border border-rose-500/30 bg-rose-500/10 text-xs text-rose-300 break-words">
+            <div className="px-3 py-2 rounded-lg border border-rose-500/25 bg-rose-500/10 text-xs text-rose-300 break-words">
               {error}
             </div>
           )}
 
           {/* Live Render Progress */}
           {activeExportTask && (
-            <div className="oc-card rounded p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between text-xs font-mono">
-                <span className="uppercase font-semibold">
+            <div className="oc-card rounded-lg p-3.5 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium">
                   {activeExportTask.status === 'rendering'
-                    ? `Rendering (${activeExportTask.encoder})`
-                    : activeExportTask.status.toUpperCase()}
+                    ? `Rendering via ${activeExportTask.encoder}`
+                    : activeExportTask.status === 'completed'
+                      ? 'Export Complete'
+                      : activeExportTask.status}
                 </span>
-                <span className="tabular-nums">{activeExportTask.progress.toFixed(1)}%</span>
+                <span className="font-mono tabular-nums">
+                  {activeExportTask.progress.toFixed(1)}%
+                </span>
               </div>
 
               <div
                 style={{ backgroundColor: 'var(--oc-input)' }}
-                className="h-2 w-full rounded-sm overflow-hidden"
+                className="h-1.5 w-full rounded-full overflow-hidden"
               >
                 <div
-                  className={`h-full transition-all duration-150 ${
-                    activeExportTask.status === 'completed'
-                      ? 'bg-emerald-500'
-                      : activeExportTask.status === 'error'
-                        ? 'bg-rose-500'
-                        : 'bg-sky-500'
-                  }`}
-                  style={{ width: `${Math.min(100, Math.max(0, activeExportTask.progress))}%` }}
+                  className="h-full transition-all duration-150 rounded-full"
+                  style={{
+                    width: `${Math.min(100, Math.max(0, activeExportTask.progress))}%`,
+                    backgroundColor:
+                      activeExportTask.status === 'completed'
+                        ? '#10b981'
+                        : activeExportTask.status === 'error'
+                          ? '#f43f5e'
+                          : 'var(--oc-accent)',
+                  }}
                 />
               </div>
 
@@ -416,7 +420,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </div>
 
               {activeExportTask.error && (
-                <div className="p-2 rounded border border-rose-500/30 bg-rose-500/10 text-[11px] text-rose-300 break-words">
+                <div className="p-2 rounded border border-rose-500/25 bg-rose-500/10 text-[11px] text-rose-300 break-words">
                   {activeExportTask.error}
                 </div>
               )}
@@ -424,23 +428,22 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               {activeExportTask.status === 'completed' && activeExportTask.output_path && (
                 <div
                   style={{ borderTop: '1px solid var(--oc-border)' }}
-                  className="pt-2.5 flex items-center justify-between gap-2"
+                  className="pt-2.5 flex items-center justify-end gap-2"
                 >
-                  <button
-                    type="button"
-                    onClick={() => api.revealPath(activeExportTask.output_path!)}
-                    className="h-7 px-3 rounded text-xs font-medium oc-btn-secondary"
-                  >
-                    Reveal Exported File
-                  </button>
-
                   <button
                     type="button"
                     disabled={importedToBin}
                     onClick={handleImportOutputToBin}
-                    className="h-7 px-3 rounded text-xs font-medium oc-btn-secondary disabled:opacity-50"
+                    className="h-7 px-2.5 rounded-md text-xs font-medium oc-btn-secondary disabled:opacity-50"
                   >
-                    {importedToBin ? 'Added to Media Bin' : 'Add to Media Bin'}
+                    {importedToBin ? 'In Media Bin' : 'Add to Bin'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => api.revealPath(activeExportTask.output_path!)}
+                    className="h-7 px-3 rounded-md text-xs font-semibold oc-btn-primary"
+                  >
+                    Show File
                   </button>
                 </div>
               )}
@@ -451,13 +454,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         {/* Footer */}
         <div
           style={{ borderTop: '1px solid var(--oc-border)' }}
-          className="px-5 py-3.5 flex items-center justify-end gap-2.5"
+          className="px-5 py-3.5 flex items-center justify-end gap-2"
         >
           {isRendering ? (
             <button
               type="button"
               onClick={handleCancelRender}
-              className="h-8 px-4 rounded text-xs font-medium border border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
+              className="h-8 px-4 rounded-md text-xs font-medium border border-rose-500/35 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
             >
               Cancel Render
             </button>
@@ -466,17 +469,17 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="h-8 px-3.5 rounded text-xs font-medium oc-btn-secondary"
+                className="h-8 px-3.5 rounded-md text-xs font-medium oc-btn-secondary"
               >
-                Close
+                Cancel
               </button>
               <button
                 type="button"
                 disabled={submitting || (clips.length === 0 && titles.length === 0)}
                 onClick={handleStartRender}
-                className="h-8 px-5 rounded text-xs font-semibold oc-btn-primary disabled:opacity-40"
+                className="h-8 px-5 rounded-md text-xs font-semibold oc-btn-primary disabled:opacity-35"
               >
-                {submitting ? 'Starting...' : 'Render Output'}
+                {submitting ? 'Starting...' : 'Start Export'}
               </button>
             </>
           )}
